@@ -7,6 +7,7 @@
  */
 
 #include <cstdlib>
+#include <cstdio>
 
 #include "DNA_image_types.h"
 #include "DNA_scene_types.h"
@@ -620,6 +621,14 @@ static int rna_Image_pixels_get_length(const PointerRNA *ptr, int length[RNA_MAX
 
   if (ibuf) {
     length[0] = IMB_get_pixel_count(ibuf) * size_t(ibuf->channels);
+#ifdef __EMSCRIPTEN__
+    /* F8 (web): wasm32 has a 4 GB address space; the float copy of a huge image (e.g. 16384^2 RGBA
+     * = 4 GB) overflows size_t and `MEM_new_array` aborts the whole app. Report it as empty instead. */
+    if (uint64_t(IMB_get_pixel_count(ibuf)) * uint64_t(ibuf->channels) * sizeof(float) >= SIZE_MAX) {
+      printf("WEB image '%s' too large for Image.pixels on web (4 GB limit)\n", ima->id.name + 2);
+      length[0] = 0;
+    }
+#endif
   }
   else {
     length[0] = 0;
