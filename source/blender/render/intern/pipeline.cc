@@ -2502,6 +2502,34 @@ void RE_web_run_pending_compositor(Main *bmain_now, const bool pixels_ok)
   }
 }
 
+/* V2h: Burn Into Image. renderresult_stampinfo() ran right after the render, but on the web the GPU
+ * film arrives later and wm_step_apply_film_result() copies it over the view ibuf → draw the stamp
+ * again on the injected pixels (the pipeline depsgraph may be gone: use the original camera). */
+void RE_web_stamp_draw(Render *re)
+{
+  if (re == nullptr || re->result == nullptr || re->scene == nullptr) {
+    return;
+  }
+  if (!((re->scene->r.stamp & R_STAMP_ALL) && (re->scene->r.stamp & R_STAMP_DRAW))) {
+    return;
+  }
+  RenderResult rres;
+  int nr = 0;
+  for (RenderView &rv : re->result->views) {
+    RE_SetActiveRenderView(re, rv.name);
+    RE_AcquireResultImage(re, &rres, nr);
+    if (rres.ibuf != nullptr) {
+      BKE_image_stamp_buf(re->scene,
+                          RE_GetCamera(re),
+                          (re->scene->r.stamp & R_STAMP_STRIPMETA) ? rres.stamp_data : nullptr,
+                          rres.ibuf);
+      IMB_partial_update_mark_full(rres.ibuf);
+    }
+    RE_ReleaseResultImage(re);
+    nr++;
+  }
+}
+
 void RE_web_flush_pending_write(Main *bmain_now, const bool pixels_ok)
 {
   if (!g_web_pending_write.active) {
