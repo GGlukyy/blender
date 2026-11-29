@@ -86,7 +86,12 @@ template<enum TextureWriteFormat velocity_format> struct Resources {
 
   [[uniform(0)]] const MotionBlurData &motion_blur_buf;
   [[sampler(0)]] sampler2DDepth depth_tx;
-  [[image(0, read_write, velocity_format)]] image2D velocity_img;
+  /* WORKAROUND (web): Safari has no read_write storage access for RG16F/RGBA16F (only r32 formats
+   * without `texture-formats-tier2`) and the whole command buffer becomes invalid. Read through a
+   * sampled binding (the WebGPU backend substitutes a snapshot copy when a texture aliases a storage
+   * image bind) and keep the storage image write-only. Each thread reads and writes its own texel. */
+  [[sampler(1)]] sampler2D velocity_tx;
+  [[image(0, write, velocity_format)]] image2D velocity_img;
   [[image(1, write, SFLOAT_16_16_16_16)]] image2D out_tiles_img;
 
   [[shared]] uint payload_prev;
@@ -144,14 +149,14 @@ void flatten_comp([[resource_table]] Resources<velocity_format> &srt,
   float2 local_max_motion_prev;
   float2 local_max_motion_next;
 
-  int2 texel = min(int2(global_id.xy), imageSize(srt.velocity_img) - 1);
+  int2 texel = min(int2(global_id.xy), textureSize(srt.velocity_tx, 0) - 1);
 
-  float2 render_size = float2(imageSize(srt.velocity_img).xy);
+  float2 render_size = float2(textureSize(srt.velocity_tx, 0).xy);
   float2 uv = (float2(texel) + 0.5f) / render_size;
   float depth = reverse_z::read(texelFetch(srt.depth_tx, texel, 0).r);
-  float4 motion = srt.camera.resolve_local(view, imageLoad(srt.velocity_img, texel), uv, depth);
+  float4 motion = srt.camera.resolve_local(view, texelFetch(srt.velocity_tx, texel, 0), uv, depth);
   if constexpr (velocity_format == SFLOAT_16_16) {
-    /* imageLoad does not perform the swizzling like sampler does. Do it manually. */
+    /* RG texture: only xy are meaningful (same as the original imageLoad path). */
     motion = motion.xyxy;
   }
 

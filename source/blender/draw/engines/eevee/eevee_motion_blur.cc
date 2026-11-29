@@ -156,6 +156,7 @@ void MotionBlurModule::sync()
     sub.shader_set(inst_.shaders.static_shader_get(shader));
     sub.bind_ubo("motion_blur_buf", data_);
     sub.bind_texture("depth_tx", &render_buffers.depth_tx);
+    sub.bind_texture("velocity_tx", &render_buffers.vector_tx, GPUSamplerState::default_sampler());
     sub.bind_image("velocity_img", &render_buffers.vector_tx);
     sub.bind_image("out_tiles_img", &tiles_tx_);
     sub.dispatch(&dispatch_flatten_size_);
