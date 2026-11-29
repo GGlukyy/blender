@@ -411,7 +411,9 @@ int main(int argc,
       (async () => {
         try {
           const adapter = await navigator.gpu.requestAdapter();
-          const wanted = ["dual-source-blending", "float32-filterable",
+          /* float32-blendable (H56): EEVEE sphere probe capture blends into RGBA32F; without it the
+           * pipeline is invalid and reflections are black. iPad Safari has it (telemetry). */
+          const wanted = ["dual-source-blending", "float32-filterable", "float32-blendable",
             "rg11b10ufloat-renderable", "bgra8unorm-storage", "shader-f16",
             "depth32float-stencil8", "texture-formats-tier1", "texture-formats-tier2",
             "indirect-first-instance", "clip-distances"];
