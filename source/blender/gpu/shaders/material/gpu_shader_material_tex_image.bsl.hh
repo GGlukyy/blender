@@ -198,6 +198,16 @@ void tex_box_blend(float3 N,
   alpha = color.a;
 }
 
+/* H61 (web): WebGPU has no clamp-to-border sampler, Extension = Clip would act as Extend.
+ * Outside the [0..1] UV square return transparent black like the border color elsewhere. */
+[[node]]
+void node_tex_image_web_clip(float3 co, float4 color, float alpha, float4 &out_color, float &out_alpha)
+{
+  const bool inside = all(greaterThanEqual(co.xy, float2(0.0f))) && all(lessThanEqual(co.xy, float2(1.0f)));
+  out_color = inside ? color : float4(0.0f);
+  out_alpha = inside ? alpha : 0.0f;
+}
+
 [[node]]
 void node_tex_image_empty(float3 /*co*/, float4 &color, float &alpha)
 {

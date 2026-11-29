@@ -116,6 +116,12 @@ static int node_shader_gpu_tex_image(GPUMaterial *mat,
       case SHD_PROJ_FLAT: {
         GPUNodeLink *gpu_image = GPU_image(mat, ima, iuser, sampler_state);
         GPU_stack_link(mat, node, gpu_node_name, in, out, gpu_image, GPU_kernel_globals());
+#ifdef __EMSCRIPTEN__
+        /* H61: no border color on WebGPU, emulate Clip in the shader. */
+        if (tex->extension == SHD_IMAGE_EXTENSION_CLIP) {
+          GPU_link(mat, "node_tex_image_web_clip", *texco, out[0].link, out[1].link, &out[0].link, &out[1].link);
+        }
+#endif
         break;
       }
       case SHD_PROJ_BOX: {
