@@ -27,6 +27,12 @@
 
 #include "gpencil_engine_private.hh"
 
+#ifdef __EMSCRIPTEN__
+namespace blender::gpu {
+void wgpu_film_gp_capture_arm(bool on); /* webgpu_context.cc */
+}
+#endif
+
 namespace blender::draw::gpencil {
 
 /* Remap depth from views-pace to [0..1] to be able to use it with as GPU depth buffer. */
@@ -90,6 +96,13 @@ static void render_init_buffers(const DRWContext *draw_ctx,
                                 "enable Combined and Depth passes.");
   }
 
+#ifdef __EMSCRIPTEN__
+  /* H60: on the web the CPU Combined/Depth passes are not filled yet (the engine's film arrives
+   * asynchronously, depth reads return zeros): draw over transparent black with a cleared depth,
+   * the result is composited over the film later. Limitation: scene objects don't occlude strokes. */
+  pix_z = nullptr;
+  pix_col = nullptr;
+#endif
   if (pix_z) {
     /* Depth need to be remapped to [0..1] range. */
     pix_z = MEM_dupalloc(pix_z);
@@ -396,24 +409,6 @@ static void render_frame(RenderEngine *engine,
 
 void Engine::render_to_image(RenderEngine *engine, RenderLayer *render_layer, const rcti rect)
 {
-#ifdef __EMSCRIPTEN__
-  /* Web: this engine composites onto the CPU copy of the scene render and reads its result back
-   * synchronously; neither exists here (GPU readback is asynchronous), and its read replaced the
-   * whole F12 image with zeros. Skip it: the rest of the scene renders, grease pencil strokes are
-   * missing from F12 renders (they are drawn in the viewport). */
-  {
-    static bool s_warned = false;
-    if (!s_warned) {
-      s_warned = true;
-      fprintf(stderr, "WGPU_FILM grease pencil is skipped in renders on the web build\n");
-      fflush(stderr);
-    }
-  }
-  (void)engine;
-  (void)render_layer;
-  (void)rect;
-  return;
-#endif
   const char *viewname = RE_GetActiveRenderView(engine->re);
 
   const DRWContext *draw_ctx = DRW_context_get();
@@ -434,7 +429,15 @@ void Engine::render_to_image(RenderEngine *engine, RenderLayer *render_layer, co
 
   render_frame(engine, depsgraph, draw_ctx, render_layer, rect, inst, manager, false);
   ImBuf *combined_ibuf = RE_RenderLayerGetPassImBuf(render_layer, RE_PASSNAME_COMBINED, viewname);
+#ifdef __EMSCRIPTEN__
+  /* H60: the read-back is asynchronous on the web: capture it in the grease pencil slot, the window
+   * manager composites it over the engine's film once both arrive (wm_step_apply_film_result). */
+  gpu::wgpu_film_gp_capture_arm(true);
   render_result_color(combined_ibuf, inst, &rect);
+  gpu::wgpu_film_gp_capture_arm(false);
+#else
+  render_result_color(combined_ibuf, inst, &rect);
+#endif
 
   ImBuf *gpencil_ibuf = RE_RenderLayerGetPassImBuf(
       render_layer, RE_PASSNAME_GREASE_PENCIL, viewname);

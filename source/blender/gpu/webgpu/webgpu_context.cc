@@ -1001,13 +1001,19 @@ void WebGPUContext::occlusion_pool_read(uint32_t count, uint32_t *r_values)
  * texture synchronously (gets zeros — no JSPI), we self-map a capture copy
  * asynchronously here and Blender's main loop injects the pixels into the
  * RenderResult once they arrive (wm_main_step → wgpu_film_result_take). */
-static struct {
+struct FilmResult {
   std::vector<float> pixels; /* RGBA float, GL bottom-up rows. */
   int w = 0, h = 0;
   bool fresh = false;
   bool pending = false; /* A film map is in flight (the render's file write must wait for it). */
   bool failed = false;
-} g_film_result;
+};
+static FilmResult g_film_result;
+/* H60: grease pencil renders after the engine (DRW_render_gpencil) onto the CPU Combined pass, which
+ * is still zeros on the web → its read-back = GP strokes over transparent black. Captured into a second
+ * slot (armed by the GP engine right before its read) and composited over the film on the CPU. */
+static FilmResult g_gp_result;
+static bool g_gp_capture_armed = false;
 
 /* Only the first 4-channel film read after RE_RenderFrame() starts is captured: EEVEE reads the
  * Combined pass first, then any extra passes (Z, Normal, ...). Capturing the later ones replaced
@@ -1017,11 +1023,32 @@ static bool g_film_capture_armed = true;
 void wgpu_film_capture_arm()
 {
   g_film_capture_armed = true;
+  g_gp_capture_armed = false;
+  g_gp_result.fresh = false;
+  g_gp_result.pixels.clear();
+}
+
+void wgpu_film_gp_capture_arm(bool on)
+{
+  g_gp_capture_armed = on;
 }
 
 bool wgpu_film_capture_pending()
 {
-  return g_film_result.pending;
+  return g_film_result.pending || g_gp_result.pending;
+}
+
+bool wgpu_film_gp_result_take(std::vector<float> &r_pixels, int &r_w, int &r_h)
+{
+  if (!g_gp_result.fresh) {
+    return false;
+  }
+  r_pixels = std::move(g_gp_result.pixels);
+  r_w = g_gp_result.w;
+  r_h = g_gp_result.h;
+  g_gp_result.fresh = false;
+  g_gp_result.pixels.clear();
+  return true;
 }
 
 bool wgpu_film_capture_failed_take()
@@ -1051,10 +1078,18 @@ void WebGPUContext::film_capture_async(WGPUTexture tex, WGPUTextureFormat fmt, i
   {
     return;
   }
-  if (!g_film_capture_armed) {
+  FilmResult *slot = nullptr;
+  if (g_film_capture_armed) {
+    g_film_capture_armed = false;
+    slot = &g_film_result;
+  }
+  else if (g_gp_capture_armed) {
+    g_gp_capture_armed = false;
+    slot = &g_gp_result;
+  }
+  else {
     return;
   }
-  g_film_capture_armed = false;
   const uint32_t bpp = (fmt == WGPUTextureFormat_RGBA16Float) ? 8 : 16;
   const uint32_t bpr = align256(uint32_t(w) * bpp);
   const uint64_t size = uint64_t(bpr) * uint64_t(h);
@@ -1086,22 +1121,24 @@ void WebGPUContext::film_capture_async(WGPUTexture tex, WGPUTextureFormat fmt, i
   struct FilmMapCtx {
     WGPUBuffer buf;
     uint32_t w, h, bpr, bpp;
+    FilmResult *slot;
   };
-  FilmMapCtx *mc = new FilmMapCtx{map_buf, uint32_t(w), uint32_t(h), bpr, bpp};
+  FilmMapCtx *mc = new FilmMapCtx{map_buf, uint32_t(w), uint32_t(h), bpr, bpp, slot};
   WGPUBufferMapCallbackInfo cb = {};
   cb.mode = WGPUCallbackMode_AllowSpontaneous;
   cb.userdata1 = mc;
   cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *ud1, void *) {
     FilmMapCtx *mc = static_cast<FilmMapCtx *>(ud1);
+    FilmResult &res = *mc->slot;
     bool got_pixels = false;
     if (status == WGPUMapAsyncStatus_Success) {
       const uint8_t *raw = static_cast<const uint8_t *>(
           wgpuBufferGetConstMappedRange(mc->buf, 0, uint64_t(mc->bpr) * uint64_t(mc->h)));
       if (raw) {
-        g_film_result.pixels.resize(size_t(mc->w) * mc->h * 4);
+        res.pixels.resize(size_t(mc->w) * mc->h * 4);
         for (uint32_t y = 0; y < mc->h; y++) {
           const uint8_t *row = raw + size_t(y) * mc->bpr;
-          float *out = g_film_result.pixels.data() + size_t(y) * mc->w * 4;
+          float *out = res.pixels.data() + size_t(y) * mc->w * 4;
           if (mc->bpp == 8) {
             math::half_to_float_array(
                 reinterpret_cast<const uint16_t *>(row), out, size_t(mc->w) * 4);
@@ -1110,21 +1147,21 @@ void WebGPUContext::film_capture_async(WGPUTexture tex, WGPUTextureFormat fmt, i
             std::memcpy(out, row, size_t(mc->w) * 4 * sizeof(float));
           }
         }
-        g_film_result.w = int(mc->w);
-        g_film_result.h = int(mc->h);
-        g_film_result.fresh = true;
+        res.w = int(mc->w);
+        res.h = int(mc->h);
+        res.fresh = true;
         got_pixels = true;
-        fprintf(stderr, "WGPU_FILM result ready %ux%u\n", mc->w, mc->h);
+        fprintf(stderr, "WGPU_FILM result ready %ux%u%s\n", mc->w, mc->h, mc->slot == &g_gp_result ? " (grease pencil)" : "");
         fflush(stderr);
       }
       wgpuBufferUnmap(mc->buf);
     }
-    g_film_result.failed = !got_pixels;
-    g_film_result.pending = false;
+    res.failed = !got_pixels;
+    res.pending = false;
     wgpu_buffer_free(mc->buf);
     delete mc;
   };
-  g_film_result.pending = true;
+  slot->pending = true;
   wgpuBufferMapAsync(map_buf, WGPUMapMode_Read, 0, size, cb);
 }
 

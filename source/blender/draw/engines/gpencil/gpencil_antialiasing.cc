@@ -232,7 +232,8 @@ void Instance::antialiasing_accumulate(Manager &manager, const float alpha)
     pass.init();
     pass.state_set(DRW_STATE_WRITE_DEPTH /* There is no depth, but avoid blank state. */);
     pass.shader_set(ShaderCache::get().accumulation.get());
-    pass.bind_image("src_img", &this->render_color_tx);
+    pass.bind_texture("src_tx", &this->render_color_tx);
+    pass.bind_texture("dst_tx", &this->accumulation_tx);
     pass.bind_image("dst_img", &this->accumulation_tx);
     pass.push_constant("weight_src", alpha);
     pass.push_constant("weight_dst", 1.0f - alpha);

@@ -648,6 +648,7 @@ namespace gpu {
 bool wgpu_film_result_take(std::vector<float> &r_pixels, int &r_w, int &r_h);
 bool wgpu_film_capture_pending();
 bool wgpu_film_capture_failed_take();
+bool wgpu_film_gp_result_take(std::vector<float> &r_pixels, int &r_w, int &r_h);
 }
 void RE_web_flush_pending_write(Main *bmain_now, bool pixels_ok);
 void RE_web_run_pending_compositor(Main *bmain_now, bool pixels_ok);
@@ -658,12 +659,42 @@ static void wm_step_apply_film_result(bContext *C)
 {
   std::vector<float> pixels;
   int w = 0, h = 0;
+  /* H60: the grease pencil layer is read back after the film: wait for both. */
+  if (gpu::wgpu_film_capture_pending()) {
+    return;
+  }
   if (!gpu::wgpu_film_result_take(pixels, w, h)) {
     if (!gpu::wgpu_film_capture_pending() && gpu::wgpu_film_capture_failed_take()) {
       RE_web_run_pending_compositor(CTX_data_main(C), false);
       RE_web_flush_pending_write(CTX_data_main(C), false);
     }
     return;
+  }
+  {
+    /* H60: grease pencil strokes were rendered over transparent black (premultiplied, see
+     * gpencil_render.cc): composite them over the engine's film. */
+    std::vector<float> gp;
+    int gw = 0, gh = 0;
+    if (gpu::wgpu_film_gp_result_take(gp, gw, gh)) {
+      if (gw == w && gh == h) {
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+          const float k = 1.0f - gp[i + 3];
+          for (int c = 0; c < 4; c++) {
+            pixels[i + c] = gp[i + c] + pixels[i + c] * k;
+          }
+        }
+        float amax = 0.0f, cmax = 0.0f;
+        for (size_t i = 0; i < gp.size(); i += 4) {
+          amax = std::max(amax, gp[i + 3]);
+          cmax = std::max({cmax, gp[i], gp[i + 1], gp[i + 2]});
+        }
+        fprintf(stderr, "WGPU_FILM grease pencil composited %dx%d alpha_max=%.3f rgb_max=%.3f\n", w, h, amax, cmax);
+      }
+      else {
+        fprintf(stderr, "WGPU_FILM grease pencil dims %dx%d vs film %dx%d\n", gw, gh, w, h);
+      }
+      fflush(stderr);
+    }
   }
   /* DEBUG: make the injected data unmistakable. */
   if (getenv("WGPU_FILM_DEBUG_RED")) {

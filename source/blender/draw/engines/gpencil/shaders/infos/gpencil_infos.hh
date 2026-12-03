@@ -217,8 +217,14 @@ DO_STATIC_COMPILATION()
 GPU_SHADER_CREATE_END()
 
 GPU_SHADER_CREATE_INFO(gpencil_antialiasing_accumulation)
-IMAGE(0, GPENCIL_RENDER_FORMAT, read, image2D, src_img)
-IMAGE(1, GPENCIL_ACCUM_FORMAT, read_write, image2D, dst_img)
+/* WORKAROUND (web, H60): WebGPU has no read_write storage access for RGBA16F without
+ * `texture-formats-tier2` (Safari, most Chrome) → the F12 accumulation pipeline was invalid and the
+ * grease pencil render stayed empty. Read both through sampled bindings (the WebGPU backend
+ * substitutes a snapshot copy when a texture aliases a storage image bind), keep the storage image
+ * write-only. Each fragment reads and writes its own texel. */
+SAMPLER(0, sampler2D, src_tx)
+SAMPLER(1, sampler2D, dst_tx)
+IMAGE(1, GPENCIL_ACCUM_FORMAT, write, image2D, dst_img)
 PUSH_CONSTANT(float, weight_src)
 PUSH_CONSTANT(float, weight_dst)
 FRAGMENT_SOURCE("gpencil_antialiasing_accumulation_frag.glsl")
