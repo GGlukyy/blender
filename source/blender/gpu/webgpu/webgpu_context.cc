@@ -362,7 +362,12 @@ static uint32_t align256(uint32_t v)
 static WGPUInstance webgpu_instance()
 {
   static WGPUInstance s_instance = nullptr;
-  if (s_instance == nullptr) {
+  /* H66: without JSPI/Asyncify the TimedWaitAny feature is refused and wgpuCreateInstance returns null;
+   * retrying on every call (~20×/s via wgpu_process_events) spammed the console ("timedWaitAnyEnable
+   * requested…", ~12k lines per 7 min soak). Try once; behaviour otherwise identical (null instance). */
+  static bool s_tried = false;
+  if (s_instance == nullptr && !s_tried) {
+    s_tried = true;
     WGPUInstanceFeatureName feats[] = {WGPUInstanceFeatureName_TimedWaitAny};
     WGPUInstanceLimits ilimits = {};
     ilimits.timedWaitAnyMaxCount = 8;
