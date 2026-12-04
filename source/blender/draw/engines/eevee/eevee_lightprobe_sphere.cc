@@ -6,10 +6,18 @@
  * \ingroup eevee
  */
 
+#include <cstdlib>
+
 #include "eevee_lightprobe_sphere.hh"
 #include "eevee_instance.hh"
 
 namespace blender::eevee {
+
+int sphere_probe_atlas_max_subdiv()
+{
+  static const int subdiv = getenv("BLENDER_WEB_PROBE_1K") ? 10 : SPHERE_PROBE_ATLAS_MAX_SUBDIV;
+  return subdiv;
+}
 
 /* -------------------------------------------------------------------- */
 /** \name Reflection Probe Module
@@ -113,7 +121,7 @@ bool SphereProbeModule::ensure_atlas()
   eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_WRITE | GPU_TEXTURE_USAGE_SHADER_READ;
 
   if (probes_tx_.ensure_2d_array(gpu::TextureFormat::SPHERE_PROBE_FORMAT,
-                                 int2(SPHERE_PROBE_ATLAS_RES),
+                                 int2(sphere_probe_atlas_res()),
                                  instance_.light_probes.sphere_layer_count(),
                                  usage,
                                  nullptr,

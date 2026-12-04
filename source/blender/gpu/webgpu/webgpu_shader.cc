@@ -1573,6 +1573,38 @@ bool WebGPUShader::push_const_slice(WGPUBuffer &r_buf, uint64_t &r_off, uint64_t
 
 void WebGPUShader::init(const shader::ShaderCreateInfo & /*info*/, bool /*is_codegen_only*/) {}
 
+/* Web port (RAM, 4. 12.): iPad sphere probe atlas 1024² (BLENDER_WEB_PROBE_1K, see eevee_lightprobe.hh).
+ * The atlas size reaches shaders only as the literal in miplvl_scale_bias
+ * (`float(2048)  * uv_area.scale`, SPHERE_PROBE_ATLAS_RES substituted by the shader tool). Patched before the
+ * WGSL cache key is computed, so PC and iPad entries never collide. */
+static void patch_sphere_probe_res(std::string &src)
+{
+  static const bool on = getenv("BLENDER_WEB_PROBE_1K") != nullptr;
+  if (!on) {
+    return;
+  }
+  static int s_logged = 0;
+  int n = 0;
+  size_t pos = 0;
+  const std::string needle = "float(2048)";
+  while ((pos = src.find(needle, pos)) != std::string::npos) {
+    size_t q = pos + needle.size();
+    while (q < src.size() && src[q] == ' ') {
+      q++;
+    }
+    if (src.compare(q, 15, "* uv_area.scale") == 0) {
+      src.replace(pos, needle.size(), "float(1024)");
+      n++;
+    }
+    pos += needle.size();
+  }
+  if (n > 0 && s_logged < 5) {
+    s_logged++;
+    fprintf(stderr, "WGPU_PROBE1K patched %d\n", n);
+    fflush(stderr);
+  }
+}
+
 void WebGPUShader::vertex_shader_from_glsl(const shader::ShaderCreateInfo & /*info*/,
                                            MutableSpan<StringRefNull> sources)
 {
@@ -1602,6 +1634,7 @@ void WebGPUShader::vertex_shader_from_glsl(const shader::ShaderCreateInfo & /*in
     sources[SOURCES_INDEX_VERSION] = patch;
   }
   vertex_src_ = join_sources(sources);
+  patch_sphere_probe_res(vertex_src_);
 }
 
 void WebGPUShader::geometry_shader_from_glsl(const shader::ShaderCreateInfo & /*info*/,
@@ -1623,6 +1656,7 @@ void WebGPUShader::fragment_shader_from_glsl(const shader::ShaderCreateInfo & /*
     sources[SOURCES_INDEX_VERSION] = patch;
   }
   fragment_src_ = join_sources(sources);
+  patch_sphere_probe_res(fragment_src_);
 }
 
 void WebGPUShader::compute_shader_from_glsl(const shader::ShaderCreateInfo & /*info*/,
@@ -1633,6 +1667,7 @@ void WebGPUShader::compute_shader_from_glsl(const shader::ShaderCreateInfo & /*i
     sources[SOURCES_INDEX_VERSION] = patch;
   }
   compute_src_ = join_sources(sources);
+  patch_sphere_probe_res(compute_src_);
 }
 
 /* Rewrite 1D sampler usage for the 1D->2D texture promotion (see the texture

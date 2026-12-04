@@ -25,6 +25,15 @@
 
 namespace blender::eevee {
 
+/* Web port (RAM, 4. 12.): iPad runs the sphere probe atlas at 1024² instead of SPHERE_PROBE_ATLAS_RES (2048²)
+ * when the env flag BLENDER_WEB_PROBE_1K is set (demo/src/main.js). The only shader use of the atlas size
+ * (miplvl_scale_bias) is patched to match in webgpu_shader.cc. Unset = upstream behaviour. */
+int sphere_probe_atlas_max_subdiv();
+inline int sphere_probe_atlas_res()
+{
+  return 1 << sphere_probe_atlas_max_subdiv();
+}
+
 using namespace draw;
 
 class Instance;
@@ -51,7 +60,7 @@ struct SphereProbeAtlasCoord {
   /* Return the area extent in pixel. */
   int area_extent(int mip_lvl = 0) const
   {
-    return SPHERE_PROBE_ATLAS_RES >> (subdivision_lvl + mip_lvl);
+    return sphere_probe_atlas_res() >> (subdivision_lvl + mip_lvl);
   }
 
   /* Coordinate of the area in [0..area_count_per_dimension) range. */
@@ -70,8 +79,8 @@ struct SphereProbeAtlasCoord {
   SphereProbeUvArea as_sampling_coord() const
   {
     SphereProbeUvArea coord;
-    coord.scale = float(area_extent()) / SPHERE_PROBE_ATLAS_RES;
-    coord.offset = float2(area_offset()) / SPHERE_PROBE_ATLAS_RES;
+    coord.scale = float(area_extent()) / sphere_probe_atlas_res();
+    coord.offset = float2(area_offset()) / sphere_probe_atlas_res();
     coord.layer = atlas_layer;
     return coord;
   }

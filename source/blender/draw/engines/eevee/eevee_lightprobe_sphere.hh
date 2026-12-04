@@ -163,7 +163,7 @@ class SphereProbeModule {
    * Result is safely clamped to max resolution. */
   int subdivision_level_get(const eLightProbeResolution probe_resolution)
   {
-    return max_ii(SPHERE_PROBE_ATLAS_MAX_SUBDIV - int(probe_resolution), 0);
+    return max_ii(sphere_probe_atlas_max_subdiv() - int(probe_resolution), 0);
   }
 
   /**
