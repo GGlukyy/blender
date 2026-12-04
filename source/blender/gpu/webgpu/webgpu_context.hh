@@ -157,7 +157,17 @@ class WebGPUContext : public Context {
     }
     wgpuBindGroupRelease(c.bg);
   }
-  std::unordered_map<uint64_t, WGPUTexture> snapshot_textures_;
+  /* RAM (4. 12.): snapshot copies are as big as their source (EEVEE probe atlas 2048² × 5 mips = 43 MB, irradiance
+   * atlas 16 MB) and were kept forever although most are only needed for one frame (probe update). `views` = every
+   * view handed out (only for dropping cached bind groups, no reference held). See snapshot_gc(). */
+  struct SnapshotTex {
+    WGPUTexture tex = nullptr;
+    uint64_t last_frame = 0, prev_frame = 0;
+    std::vector<WGPUTextureView> views;
+  };
+  std::unordered_map<uint64_t, SnapshotTex> snapshot_textures_;
+  uint64_t snap_frame_ = 1;
+  void snapshot_gc();
   std::unordered_map<uint64_t, WGPUBuffer> snapshot_buffers_;
 
   /* Debug capture: the WGPU handle (AddRef'd at draw time so it survives the
@@ -202,6 +212,7 @@ class WebGPUContext : public Context {
       g_wgpu_frame_depth = 0;
       wgpu_hb_phase(WGPU_PH_IDLE);
     }
+    snapshot_gc();
   }
   void flush() override;
   void finish() override;

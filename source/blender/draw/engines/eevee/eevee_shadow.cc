@@ -150,14 +150,25 @@ ShadowTileMapPool::ShadowTileMapPool()
     free_indices.append(i * SHADOW_TILEDATA_PER_TILEMAP);
   }
 
-  int2 extent;
-  extent.x = min_ii(SHADOW_MAX_TILEMAP, maps_per_row) * ShadowTileMap::tile_map_resolution;
-  extent.y = (SHADOW_MAX_TILEMAP / maps_per_row) * ShadowTileMap::tile_map_resolution;
+  /* Web port (RAM, 4. 12.): sized in end_sync(), full size only while shadows are enabled. */
+  ensure_tilemap_tx(false);
+}
 
+void ShadowTileMapPool::ensure_tilemap_tx(bool full)
+{
+  /* Web port (RAM, 4. 12.): with shadows disabled (iPad Material Preview profile) nothing reads or
+   * writes the tile-maps, but the full pool was still allocated: tilemap_tx 16 MB + tiles_data 21 MB
+   * (+ 16 MB minimum atlas, see ShadowModule::init). Keep 1-texel / 1-tile-map placeholders then. */
+  int2 extent(1);
+  if (full) {
+    extent.x = min_ii(SHADOW_MAX_TILEMAP, maps_per_row) * ShadowTileMap::tile_map_resolution;
+    extent.y = (SHADOW_MAX_TILEMAP / maps_per_row) * ShadowTileMap::tile_map_resolution;
+  }
   eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
                            GPU_TEXTURE_USAGE_ATTACHMENT;
-  tilemap_tx.ensure_2d(gpu::TextureFormat::UINT_32, extent, usage);
-  tilemap_tx.clear(uint4(0));
+  if (tilemap_tx.ensure_2d(gpu::TextureFormat::UINT_32, extent, usage)) {
+    tilemap_tx.clear(uint4(0));
+  }
 }
 
 ShadowTileMap *ShadowTileMapPool::acquire()
@@ -184,7 +195,9 @@ void ShadowTileMapPool::end_sync(ShadowModule &module)
 {
   tilemaps_data.push_update();
 
-  uint needed_tilemap_capacity = (free_indices.size() + tilemap_pool.size());
+  const bool full = module.enabled_ || module.inst_.is_baking();
+  ensure_tilemap_tx(full);
+  uint needed_tilemap_capacity = full ? (free_indices.size() + tilemap_pool.size()) : 1;
   if (needed_tilemap_capacity != (tiles_data.size() / SHADOW_TILEDATA_PER_TILEMAP)) {
     tiles_data.resize(needed_tilemap_capacity * SHADOW_TILEDATA_PER_TILEMAP);
     tilemaps_clip.resize(needed_tilemap_capacity);
@@ -609,7 +622,10 @@ void ShadowModule::init()
   shadow_page_len_ = int(divide_ceil_ul(pool_byte_size, page_byte_size));
   shadow_page_len_ = min_ii(shadow_page_len_, SHADOW_MAX_PAGE);
 
-  const int2 atlas_extent = shadow_page_size_ * int2(SHADOW_PAGE_PER_ROW, SHADOW_PAGE_PER_COL);
+  /* Web port (RAM, 4. 12.): disabled shadows never touch the atlas -> 1 texel instead of 2048² (16 MB). */
+  const int2 atlas_extent = (enabled_ || inst_.is_baking()) ?
+                                shadow_page_size_ * int2(SHADOW_PAGE_PER_ROW, SHADOW_PAGE_PER_COL) :
+                                int2(1);
   const int atlas_layers = divide_ceil_u(shadow_page_len_, SHADOW_PAGE_PER_LAYER);
 
   eGPUTextureUsage tex_usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |

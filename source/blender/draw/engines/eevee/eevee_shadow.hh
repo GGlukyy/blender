@@ -139,6 +139,7 @@ struct ShadowTileMapPool {
   ShadowTileMapClipBuf tilemaps_clip = {"tilemaps_clip"};
   /** Texture equivalent of ShadowTileDataBuf but grouped by light. */
   Texture tilemap_tx = {"tilemap_tx"};
+  void ensure_tilemap_tx(bool full);
   /** Number of free tile-maps at the end of the previous sync. */
   int64_t last_free_len = 0;
 

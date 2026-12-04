@@ -1529,9 +1529,13 @@ WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
   const uint64_t key = (uint64_t(fmt) << 48) ^ (uint64_t(w) << 28) ^ (uint64_t(h) << 8) ^
                        (uint64_t(layers) << 4) ^ uint64_t(mips);
   WGPUTexture scratch = nullptr;
-  auto it = snapshot_textures_.find(key);
-  if (it != snapshot_textures_.end()) {
-    scratch = it->second;
+  SnapshotTex &snap = snapshot_textures_[key];
+  if (snap.last_frame != snap_frame_) {
+    snap.prev_frame = snap.last_frame;
+    snap.last_frame = snap_frame_;
+  }
+  if (snap.tex != nullptr) {
+    scratch = snap.tex;
   }
   else {
     WGPUTextureDescriptor td = {};
@@ -1542,7 +1546,14 @@ WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
     td.sampleCount = 1;
     td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
     scratch = wgpuDeviceCreateTexture(device_, &td);
-    snapshot_textures_[key] = scratch;
+    snap.tex = scratch;
+    static int s_new_logged = 0;
+    if (s_new_logged < 40) {
+      s_new_logged++;
+      fprintf(stderr, "WGPU_SNAP_NEW %ux%ux%u mips=%u frame=%llu\n", w, h, layers, mips,
+              (unsigned long long)snap_frame_);
+      fflush(stderr);
+    }
   }
   if (scratch == nullptr) {
     return nullptr;
@@ -1568,7 +1579,66 @@ WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
 
   /* View of the scratch mirroring the original texture object's view window. */
   WGPUTextureView view = t->make_view_of(scratch);
+  if (view) {
+    if (snap.views.size() > 4096) {
+      snap.views.clear(); /* Bound: a hot snapshot lives forever (worst case a stale group stays until LRU). */
+    }
+    snap.views.push_back(view);
+  }
   return view;
+}
+
+void WebGPUContext::snapshot_gc()
+{
+  /* Called at every end_frame of this context. Keep a snapshot only while it is used in consecutive frames
+   * (per-frame workload); one-off users (EEVEE probe remap / irradiance update) get it freed right after.
+   * Everything recorded so far is submitted first, so no pending command uses the texture.
+   * ?env=WGPU_SNAP_KEEP=1 = old behaviour (keep forever), for A/B. */
+  static const bool keep = getenv("WGPU_SNAP_KEEP") != nullptr;
+  const uint64_t frame = snap_frame_++;
+  if (keep || snapshot_textures_.empty() || device_ == nullptr) {
+    return;
+  }
+  bool submitted = false;
+  for (auto it = snapshot_textures_.begin(); it != snapshot_textures_.end();) {
+    SnapshotTex &e = it->second;
+    const bool hot = e.last_frame == frame && e.prev_frame + 1 == frame;
+    if (e.tex == nullptr && frame - e.last_frame > 1000) {
+      it = snapshot_textures_.erase(it);
+      continue;
+    }
+    if (hot || e.tex == nullptr) {
+      ++it;
+      continue;
+    }
+    if (!submitted) {
+      render_pass_end();
+      flush_encoder();
+      submitted = true;
+    }
+    static int s_logged = 0;
+    if (s_logged < 20) {
+      s_logged++;
+      fprintf(stderr,
+              "WGPU_SNAP_FREE %ux%ux%u mips=%u views=%zu\n",
+              wgpuTextureGetWidth(e.tex),
+              wgpuTextureGetHeight(e.tex),
+              wgpuTextureGetDepthOrArrayLayers(e.tex),
+              wgpuTextureGetMipLevelCount(e.tex),
+              e.views.size());
+      fflush(stderr);
+    }
+    /* B3: WebKit keeps a destroyed texture's memory while a cached bind group references its view. */
+    if (!e.views.empty()) {
+      bind_groups_drop_views(e.views.data(), int(e.views.size()), true);
+    }
+    wgpuTextureDestroy(e.tex);
+    wgpuTextureRelease(e.tex);
+    /* Keep the entry (frame history): a per-frame user is then recognised as hot on its next use. */
+    e.tex = nullptr;
+    e.views.clear();
+    ++it;
+  }
 }
 
 WGPUSampler WebGPUContext::nearest_sampler()
