@@ -454,6 +454,39 @@ static WGPUBuffer point_quad_index_buffer(WebGPUContext *ctx, uint32_t points)
   return s_buf;
 }
 
+/* WebGPU has no triangle fans (pipeline topology is TriangleList for GPU_PRIM_TRI_FAN):
+ * non-indexed fans draw through a shared index buffer {0, i, i + 1} with baseVertex =
+ * vertex_first (H68: armature joint spheres, spot light cone were slivers = hollow). */
+static WGPUBuffer fan_index_buffer(WebGPUContext *ctx, uint32_t verts)
+{
+  static WGPUBuffer s_buf = nullptr;
+  static uint32_t s_cap = 0;
+  static WGPUDevice s_dev = nullptr;
+  if (s_buf == nullptr || s_dev != ctx->device() || s_cap < verts) {
+    if (s_buf && s_dev == ctx->device()) {
+      wgpu_buffer_free(s_buf);
+    }
+    s_cap = std::max<uint32_t>({verts, s_cap * 2, 256u});
+    std::vector<uint32_t> idx(size_t(s_cap - 2) * 3);
+    for (uint32_t i = 1; i + 1 < s_cap; i++) {
+      uint32_t *o = &idx[size_t(i - 1) * 3];
+      o[0] = 0;
+      o[1] = i;
+      o[2] = i + 1;
+    }
+    WGPUBufferDescriptor bd = {};
+    bd.label = {"tri_fan_ibo", WGPU_STRLEN};
+    bd.size = idx.size() * sizeof(uint32_t);
+    bd.usage = WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst;
+    s_buf = wgpuDeviceCreateBuffer(ctx->device(), &bd);
+    s_dev = ctx->device();
+    if (s_buf) {
+      wgpu_counted_write(ctx->queue(), s_buf, 0, idx.data(), bd.size);
+    }
+  }
+  return s_buf;
+}
+
 /* Indirect point draws (PassMain) carry GPU-generated DRW commands
  * {vertex_len, instance_len, vertex_first, instance_first} (instance_len = visible instances), or
  * for indexed batches {index_len, instance_len, index_first, base_index, instance_first}.
@@ -1503,6 +1536,12 @@ void WebGPUBatch::record_draw(int vertex_first,
         pass, 6 * expand_points_count, uint32_t(instance_count), 0, 0, uint32_t(instance_first));
   }
   else if (indirect_buf != nullptr) {
+    if (prim_type == GPU_PRIM_TRI_FAN) {
+      static int s_fan_ind = 0;
+      if (s_fan_ind++ < 4) {
+        fprintf(stderr, "WGPU_FAN indirect fan drawn as list '%s'\n", shader->name_get().c_str());
+      }
+    }
     /* Indirect path: DRW's draw commands generated on GPU (draw_command_generate).
      * Blender's DrawCommand(Indexed) layouts match WebGPU's (Draw|DrawIndexed)
      * Indirect layouts. Core WebGPU has no multi-draw: record one call per
@@ -1526,6 +1565,12 @@ void WebGPUBatch::record_draw(int vertex_first,
     }
   }
   else if (elem_() != nullptr) {
+    if (prim_type == GPU_PRIM_TRI_FAN) {
+      static int s_fan_idx = 0;
+      if (s_fan_idx++ < 4) {
+        fprintf(stderr, "WGPU_FAN indexed fan drawn as list '%s'\n", shader->name_get().c_str());
+      }
+    }
     if (ibuf) {
       WebGPUIndexBuf *ibo = static_cast<WebGPUIndexBuf *>(elem_());
       const uint32_t index_count = (vertex_count > 0) ? uint32_t(vertex_count) :
@@ -1559,6 +1604,19 @@ void WebGPUBatch::record_draw(int vertex_first,
         /* One 4-vertex strip quad per point; per-instance vertex stepping
          * delivers each point's attributes to its quad. */
         wgpuRenderPassEncoderDraw(pass, 4, v_count, 0, uint32_t(vertex_first));
+      }
+      else if (prim_type == GPU_PRIM_TRI_FAN) {
+        WGPUBuffer fan_ib = (v_count >= 3) ? fan_index_buffer(ctx, v_count) : nullptr;
+        if (fan_ib != nullptr) {
+          wgpuRenderPassEncoderSetIndexBuffer(
+              pass, fan_ib, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+          wgpuRenderPassEncoderDrawIndexed(pass,
+                                           3 * (v_count - 2),
+                                           uint32_t(instance_count),
+                                           0,
+                                           int32_t(vertex_first),
+                                           uint32_t(instance_first));
+        }
       }
       else {
         wgpuRenderPassEncoderDraw(pass,
