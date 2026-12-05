@@ -390,8 +390,16 @@ struct WebGPUBatch::PointExpand {
   std::vector<std::pair<const void *, uint64_t>> vbo_gens;
   std::vector<WGPUBuffer> bufs; /* One per vertex-buffer layout (null: not a source VBO). */
   uint32_t points = 0;
+  bool indirect = false;
+  /* Indexed indirect draws keep one quad per index slot (the GPU command addresses slots);
+   * restart slots become degenerate quads in this per-batch index buffer. */
+  WGPUBuffer ib = nullptr;
   void release()
   {
+    if (ib) {
+      wgpu_buffer_free(ib);
+      ib = nullptr;
+    }
     for (WGPUBuffer &b : bufs) {
       if (b) {
         wgpu_buffer_free(b);
@@ -444,6 +452,131 @@ static WGPUBuffer point_quad_index_buffer(WebGPUContext *ctx, uint32_t points)
     }
   }
   return s_buf;
+}
+
+/* Indirect point draws (PassMain) carry GPU-generated DRW commands
+ * {vertex_len, instance_len, vertex_first, instance_first} (instance_len = visible instances), or
+ * for indexed batches {index_len, instance_len, index_first, base_index, instance_first}.
+ * Rewrite them on the GPU into DrawIndexed commands over the expanded quads (one per vertex /
+ * index slot, base already applied on the CPU):
+ * {6 * len, instance_len, 6 * first, 0, instance_first}. The commands are gathered
+ * with buffer copies so the compute pass needs no per-draw uniforms (a queue write would land
+ * before the whole submit, not before this draw). Recorded outside any render pass; the shared
+ * scratch buffers are reused by the next conversion, which is ordered after this draw's pass. */
+static WGPUBuffer point_indirect_convert(
+    WebGPUContext *ctx, WGPUBuffer src, intptr_t offset, intptr_t stride, int count, bool indexed)
+{
+  static WGPUDevice s_dev = nullptr;
+  static WGPUComputePipeline s_pipes[2] = {nullptr, nullptr};
+  static WGPUBuffer s_in = nullptr, s_out = nullptr;
+  static int s_cap = 0;
+  WGPUDevice dev = ctx->device();
+  if (count <= 0 || count > 65535 || (offset & 3) || (stride & 3)) {
+    return nullptr;
+  }
+  if (s_dev != dev) {
+    s_dev = dev;
+    s_pipes[0] = s_pipes[1] = nullptr;
+    s_in = s_out = nullptr;
+    s_cap = 0;
+  }
+  WGPUComputePipeline &s_pipe = s_pipes[indexed ? 1 : 0];
+  if (s_pipe == nullptr) {
+    /* Gathered commands are 5 words apart; the instance_first word differs per layout. */
+    static const char *WGSL =
+        "@group(0) @binding(0) var<storage, read> src : array<u32>;\n"
+        "@group(0) @binding(1) var<storage, read_write> dst : array<u32>;\n"
+        "override first_instance_word : u32 = 3u;\n"
+        "@compute @workgroup_size(1) fn main(@builtin(workgroup_id) w : vec3u) {\n"
+        "  let s = w.x * 5u;\n"
+        "  let d = w.x * 5u;\n"
+        "  dst[d] = src[s] * 6u;\n"
+        "  dst[d + 1u] = src[s + 1u];\n"
+        "  dst[d + 2u] = src[s + 2u] * 6u;\n"
+        "  dst[d + 3u] = 0u;\n"
+        "  dst[d + 4u] = src[s + first_instance_word];\n"
+        "}\n";
+    WGPUShaderSourceWGSL wsrc = {};
+    wsrc.chain.sType = WGPUSType_ShaderSourceWGSL;
+    wsrc.code = {WGSL, WGPU_STRLEN};
+    WGPUShaderModuleDescriptor md = {};
+    md.nextInChain = &wsrc.chain;
+    md.label = {"point_indirect_convert", WGPU_STRLEN};
+    WGPUShaderModule mod = wgpuDeviceCreateShaderModule(dev, &md);
+    if (mod == nullptr) {
+      return nullptr;
+    }
+    WGPUComputePipelineDescriptor cpd = {};
+    cpd.label = {"point_indirect_convert", WGPU_STRLEN};
+    cpd.compute.module = mod;
+    cpd.compute.entryPoint = {"main", WGPU_STRLEN};
+    WGPUConstantEntry ce = {};
+    ce.key = {"first_instance_word", WGPU_STRLEN};
+    ce.value = indexed ? 4.0 : 3.0;
+    cpd.compute.constantCount = 1;
+    cpd.compute.constants = &ce;
+    s_pipe = wgpuDeviceCreateComputePipeline(dev, &cpd);
+    wgpuShaderModuleRelease(mod);
+    if (s_pipe == nullptr) {
+      return nullptr;
+    }
+  }
+  if (s_cap < count) {
+    if (s_in) {
+      wgpu_buffer_free(s_in);
+      wgpu_buffer_free(s_out);
+    }
+    s_cap = std::max(count, 64);
+    WGPUBufferDescriptor bd = {};
+    bd.label = {"point_indirect_in", WGPU_STRLEN};
+    bd.size = uint64_t(s_cap) * 5 * sizeof(uint32_t);
+    bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+    s_in = wgpuDeviceCreateBuffer(dev, &bd);
+    bd.label = {"point_indirect_out", WGPU_STRLEN};
+    bd.size = uint64_t(s_cap) * 5 * sizeof(uint32_t);
+    bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect;
+    s_out = wgpuDeviceCreateBuffer(dev, &bd);
+    if (s_in == nullptr || s_out == nullptr) {
+      s_cap = 0;
+      return nullptr;
+    }
+  }
+  ctx->render_pass_end();
+  WGPUCommandEncoder enc = ctx->ensure_encoder();
+  if (enc == nullptr) {
+    return nullptr;
+  }
+  const uint64_t cmd_size = (indexed ? 5 : 4) * sizeof(uint32_t);
+  for (int i = 0; i < count; i++) {
+    wgpuCommandEncoderCopyBufferToBuffer(
+        enc, src, uint64_t(offset + i * stride), s_in, uint64_t(i) * 20, cmd_size);
+  }
+  WGPUBindGroupEntry ent[2] = {};
+  ent[0].binding = 0;
+  ent[0].buffer = s_in;
+  ent[0].size = uint64_t(count) * 20;
+  ent[1].binding = 1;
+  ent[1].buffer = s_out;
+  ent[1].size = uint64_t(count) * 20;
+  WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(s_pipe, 0);
+  WGPUBindGroupDescriptor bgd = {};
+  bgd.layout = bgl;
+  bgd.entryCount = 2;
+  bgd.entries = ent;
+  WGPUBindGroup bg = wgpuDeviceCreateBindGroup(dev, &bgd);
+  wgpuBindGroupLayoutRelease(bgl);
+  if (bg == nullptr) {
+    return nullptr;
+  }
+  WGPUComputePassDescriptor cpd = {};
+  WGPUComputePassEncoder cp = wgpuCommandEncoderBeginComputePass(enc, &cpd);
+  wgpuComputePassEncoderSetPipeline(cp, s_pipe);
+  wgpuComputePassEncoderSetBindGroup(cp, 0, bg, 0, nullptr);
+  wgpuComputePassEncoderDispatchWorkgroups(cp, uint32_t(count), 1, 1);
+  wgpuComputePassEncoderEnd(cp);
+  wgpuComputePassEncoderRelease(cp);
+  wgpuBindGroupRelease(bg);
+  return s_out;
 }
 
 /** \} */
@@ -672,33 +805,51 @@ void WebGPUBatch::record_draw(int vertex_first,
     }
   }
 
-  /* Indexed point draws (edit-mode vertices): de-index + replicate 4x on the CPU. */
+  /* Indexed point draws (edit-mode vertices): de-index + replicate 4x on the CPU.
+   * INDIRECT point draws (PassMain: edit-lattice points, point cloud edit, H67) replicate every
+   * vertex / index slot 4x the same way; their GPU-generated commands are rewritten by
+   * point_indirect_convert. */
   bool expand_indexed = false;
   uint32_t expand_points_count = 0;
+  WGPUBuffer expand_ib = nullptr;
+  const bool indirect_points = indirect_buf != nullptr && indirect_count > 0;
   if (!expand_points && topo == WGPUPrimitiveTopology_PointList && shader->can_expand_points() &&
-      elem_() != nullptr && indirect_buf == nullptr && vp_rect[2] > 0 && vp_rect[3] > 0)
+      (indirect_points || (elem_() != nullptr && indirect_buf == nullptr)) && vp_rect[2] > 0 &&
+      vp_rect[3] > 0)
   {
     WebGPUIndexBuf *pibo = static_cast<WebGPUIndexBuf *>(elem_());
-    pibo->wgpu_buffer(); /* Uploads pending data (bumps the generation). */
-    const uint8_t *idata = static_cast<const uint8_t *>(pibo->cpu_data());
-    const uint32_t first = uint32_t(std::max(vertex_first, 0));
-    const uint32_t count = (vertex_count > 0) ? uint32_t(vertex_count) : pibo->index_len_get();
-    bool ok = idata != nullptr && !pibo->is_subrange() && first + count <= pibo->index_len_raw();
+    const uint8_t *idata = nullptr;
+    if (pibo) {
+      pibo->wgpu_buffer(); /* Uploads pending data (bumps the generation). */
+      idata = static_cast<const uint8_t *>(pibo->cpu_data());
+    }
+    const uint32_t first = (pibo && !indirect_points) ? uint32_t(std::max(vertex_first, 0)) : 0;
+    uint32_t count = !pibo        ? 0 :
+                     indirect_points ? pibo->index_len_raw() :
+                     (vertex_count > 0) ? uint32_t(vertex_count) :
+                                          pibo->index_len_get();
+    bool ok = !pibo ||
+              (idata != nullptr && !pibo->is_subrange() && first + count <= pibo->index_len_raw());
     const WebGPUVertexBuffer *any_src = nullptr;
     for (const WebGPUVertexBuffer *vs : vb_src) {
       if (vs == nullptr) {
         continue;
       }
       const_cast<WebGPUVertexBuffer *>(vs)->wgpu_buffer(); /* Upload pending data. */
-      ok = ok && vs->cpu_data() != nullptr && !vs->format.deinterleaved && vs->format.stride > 0;
+      /* A single-attribute deinterleaved VBO (UV editor verts) is laid out like an interleaved one. */
+      ok = ok && vs->cpu_data() != nullptr &&
+           (!vs->format.deinterleaved || vs->format.attr_len == 1) && vs->format.stride > 0;
       any_src = vs;
+    }
+    if (!pibo && any_src != nullptr) {
+      count = any_src->vertex_len;
     }
     if (!(ok && any_src != nullptr && count > 0)) {
       static int s_pe_log = 0;
       if (s_pe_log++ < 12) {
-        fprintf(stderr, "WGPU_PTS indexed NOT expanded '%s': ok=%d any_src=%d count=%u idata=%d subrange=%d raw=%u first=%u\n",
-                shader->name_get().c_str(), int(ok), int(any_src != nullptr), count, int(idata != nullptr),
-                int(pibo->is_subrange()), pibo->index_len_raw(), first);
+        fprintf(stderr, "WGPU_PTS %s NOT expanded '%s': ok=%d any_src=%d count=%u idata=%d subrange=%d raw=%u first=%u\n",
+                indirect_points ? "indirect" : "indexed", shader->name_get().c_str(), int(ok), int(any_src != nullptr), count, int(idata != nullptr),
+                pibo ? int(pibo->is_subrange()) : 0, pibo ? pibo->index_len_raw() : 0, first);
         for (const WebGPUVertexBuffer *vs : vb_src) {
           if (vs) {
             fprintf(stderr, "WGPU_PTS   vbo cpu=%d deinterleaved=%d stride=%u\n", int(vs->cpu_data() != nullptr),
@@ -713,8 +864,10 @@ void WebGPUBatch::record_draw(int vertex_first,
         point_expand_ = new PointExpand();
       }
       PointExpand &pe = *point_expand_;
-      bool fresh = pe.ibo == pibo && pe.ibo_gen == pibo->gen() && pe.first == first &&
-                   pe.count == count && pe.base == pibo->index_base_get() &&
+      const uint64_t ibo_gen = pibo ? pibo->gen() : 0;
+      const uint32_t base = pibo ? pibo->index_base_get() : 0;
+      bool fresh = pe.ibo == pibo && pe.ibo_gen == ibo_gen && pe.first == first &&
+                   pe.count == count && pe.base == base && pe.indirect == indirect_points &&
                    pe.bufs.size() == vb_src.size();
       for (size_t i = 0; fresh && i < vb_src.size(); i++) {
         if (vb_src[i] != nullptr) {
@@ -724,25 +877,50 @@ void WebGPUBatch::record_draw(int vertex_first,
       }
       if (!fresh) {
         pe.release();
-        const bool is32 = pibo->is_32bit();
+        const bool is32 = pibo && pibo->is_32bit();
         const uint32_t restart = is32 ? 0xFFFFFFFFu : 0xFFFFu;
-        const uint32_t base = pibo->index_base_get();
         std::vector<uint32_t> verts;
         verts.reserve(count);
         for (uint32_t i = 0; i < count; i++) {
+          if (!pibo) {
+            verts.push_back(i); /* Indirect: every vertex keeps its index (vertex_first works). */
+            continue;
+          }
           const uint32_t idx = is32 ? reinterpret_cast<const uint32_t *>(idata)[first + i] :
                                       reinterpret_cast<const uint16_t *>(idata)[first + i];
-          if (idx == restart) {
-            continue; /* Hidden vertex. */
-          }
           const uint32_t v = idx + base;
-          if (v < any_src->vertex_len) {
+          if (idx != restart && v < any_src->vertex_len) {
             verts.push_back(v);
+          }
+          else if (indirect_points) {
+            verts.push_back(UINT32_MAX); /* Hidden vertex keeps its slot: degenerate quad. */
           }
         }
         pe.points = uint32_t(verts.size());
+        pe.indirect = indirect_points;
+        if (indirect_points && pibo &&
+            std::find(verts.begin(), verts.end(), UINT32_MAX) != verts.end())
+        {
+          std::vector<uint32_t> idx(size_t(pe.points) * 6);
+          for (uint32_t p = 0; p < pe.points; p++) {
+            const uint32_t b = p * 4;
+            const bool hide = verts[p] == UINT32_MAX;
+            const uint32_t q[6] = {b, b + 1, b + 2, b + 2, b + 1, b + 3};
+            for (int k = 0; k < 6; k++) {
+              idx[size_t(p) * 6 + k] = hide ? b : q[k];
+            }
+          }
+          WGPUBufferDescriptor ibd = {};
+          ibd.label = {"point_expand_ibo", WGPU_STRLEN};
+          ibd.size = idx.size() * sizeof(uint32_t);
+          ibd.usage = WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst;
+          pe.ib = wgpu_buffer_acquire(ctx->device(), &ibd);
+          if (pe.ib) {
+            wgpu_counted_write(ctx->queue(), pe.ib, 0, idx.data(), idx.size() * sizeof(uint32_t));
+          }
+        }
         pe.ibo = pibo;
-        pe.ibo_gen = pibo->gen();
+        pe.ibo_gen = ibo_gen;
         pe.first = first;
         pe.count = count;
         pe.base = base;
@@ -757,7 +935,7 @@ void WebGPUBatch::record_draw(int vertex_first,
           std::vector<uint8_t> dst(size_t(pe.points) * 4 * stride);
           const uint8_t *src = vs->cpu_data();
           for (uint32_t p = 0; p < pe.points; p++) {
-            const uint8_t *s = src + size_t(verts[p]) * stride;
+            const uint8_t *s = src + size_t(verts[p] == UINT32_MAX ? 0 : verts[p]) * stride;
             for (uint32_t c = 0; c < 4; c++) {
               std::memcpy(&dst[(size_t(p) * 4 + c) * stride], s, stride);
             }
@@ -775,7 +953,8 @@ void WebGPUBatch::record_draw(int vertex_first,
         }
         if (getenv("WGPU_LOG_POINTS")) {
           fprintf(stderr,
-                  "WGPU_PTS indexed expand '%s' points=%u of %u (first=%u base=%u)\n",
+                  "WGPU_PTS %s expand '%s' points=%u of %u (first=%u base=%u)\n",
+                  indirect_points ? "indirect" : "indexed",
                   shader->name_get().c_str(),
                   pe.points,
                   count,
@@ -794,6 +973,7 @@ void WebGPUBatch::record_draw(int vertex_first,
       }
       if (all) {
         expand_indexed = true;
+        expand_ib = pe.ib;
         topo = WGPUPrimitiveTopology_TriangleList;
         for (size_t i = 0; i < vb_src.size(); i++) {
           if (vb_src[i] != nullptr) {
@@ -1163,6 +1343,23 @@ void WebGPUBatch::record_draw(int vertex_first,
   }
 
   /* --- Begin render pass + record draw. --- */
+  WGPUBuffer point_ind = nullptr;
+  if (expand_indexed && indirect_buf != nullptr) {
+    WGPUBuffer src = static_cast<WebGPUStorageBuf *>(indirect_buf)->buffer();
+    const bool indexed = elem_() != nullptr;
+    const intptr_t stride = (indirect_stride > 0) ? indirect_stride :
+                                                    intptr_t((indexed ? 5 : 4) * sizeof(uint32_t));
+    point_ind = src ? point_indirect_convert(
+                          ctx, src, indirect_offset, stride, indirect_count, indexed) :
+                      nullptr;
+    if (point_ind == nullptr) {
+      if (bg) {
+        wgpuBindGroupRelease(bg);
+      }
+      wgpuBindGroupLayoutRelease(bgl);
+      return;
+    }
+  }
   if (ctx->pending_draw_conflicts()) {
     /* This draw binds a buffer the open pass already used with different
      * writability (e.g. volume occupancy: prepass writes, material reads).
@@ -1275,7 +1472,7 @@ void WebGPUBatch::record_draw(int vertex_first,
 
   WGPUBuffer quad_ib = nullptr;
   if (expand_indexed) {
-    quad_ib = point_quad_index_buffer(ctx, expand_points_count);
+    quad_ib = expand_ib ? expand_ib : point_quad_index_buffer(ctx, expand_points_count);
     if (quad_ib == nullptr) {
       return;
     }
@@ -1294,7 +1491,13 @@ void WebGPUBatch::record_draw(int vertex_first,
                                         WGPU_WHOLE_SIZE);
   }
 
-  if (expand_indexed) {
+  if (point_ind != nullptr) {
+    /* Converted commands: {6 * vertex_len, instance_len, 6 * vertex_first, 0, instance_first}. */
+    for (int i = 0; i < indirect_count; i++) {
+      wgpuRenderPassEncoderDrawIndexedIndirect(pass, point_ind, uint64_t(i) * 5 * sizeof(uint32_t));
+    }
+  }
+  else if (expand_indexed) {
     /* 6 indices (2 triangles) per point; firstInstance keeps the draw resource id intact. */
     wgpuRenderPassEncoderDrawIndexed(
         pass, 6 * expand_points_count, uint32_t(instance_count), 0, 0, uint32_t(instance_first));
