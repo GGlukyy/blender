@@ -11,6 +11,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
+
 #include "GPU_texture.hh"
 
 #include "webgpu_context.hh"
@@ -344,6 +348,22 @@ WGPURenderPassEncoder WebGPUFrameBuffer::begin_render_pass(WGPUCommandEncoder en
       WGPUTextureDescriptor td = {};
       td.label = {"fb_dummy_attachment", WGPU_STRLEN};
       td.usage = WGPUTextureUsage_RenderAttachment;
+#ifdef __EMSCRIPTEN__
+      /* Clear + Discard only: a transient (memoryless on Apple GPUs) attachment never needs
+       * memory — 64 MB at the 8192² shadow raster size. The bit (GPUTextureUsage
+       * .TRANSIENT_ATTACHMENT, 0x20) is not in our webgpu.h; bindings pass usage through raw.
+       * ENV WGPU_NO_TRANSIENT=1 = old allocation. */
+      static const int s_transient = getenv("WGPU_NO_TRANSIENT") ?
+                                         0 :
+                                         EM_ASM_INT({
+                                           return (typeof GPUTextureUsage !== 'undefined' &&
+                                                   GPUTextureUsage.TRANSIENT_ATTACHMENT) | 0;
+                                         });
+      if (s_transient) {
+        td.usage = WGPUTextureUsage(td.usage | WGPUTextureUsage(s_transient));
+      }
+      fprintf(stderr, "WGPU_FB_DUMMY %dx%d transient=%d\n", nw, nh, s_transient);
+#endif
       td.dimension = WGPUTextureDimension_2D;
       td.size = {uint32_t(nw), uint32_t(nh), 1};
       td.format = WGPUTextureFormat_R8Unorm;

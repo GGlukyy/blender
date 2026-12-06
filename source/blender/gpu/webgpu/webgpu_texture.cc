@@ -342,6 +342,8 @@ bool WebGPUTexture::init_internal()
     desc.viewFormatCount = 1;
     desc.viewFormats = &k_unorm_view;
   }
+  /* Label = Blender texture name: live GPU memory owners in memtop / browser tools. */
+  desc.label = {name_.c_str(), WGPU_STRLEN};
   texture_ = wgpuDeviceCreateTexture(ctx->device(), &desc);
   if (getenv("WGPU_LOG_TEXCREATE")) {
     fprintf(stderr, "WGPU_TEXCREATE '%s' %ux%ux%u fmt=%d usage=0x%x mips=%u\n",

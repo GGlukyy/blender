@@ -44,6 +44,8 @@ class Wireframe : Overlay {
 
   /* Copy of the depth buffer to be able to read it during wireframe rendering. */
   TextureFromPool tmp_depth_tx_ = {"tmp_depth_tx"};
+  /* Any draw added this sync (skip the depth copy workaround otherwise). */
+  bool has_draws_ = false;
   bool do_depth_copy_workaround_ = false;
 
   /* Force display of wireframe on surface objects, regardless of the object display settings. */
@@ -58,6 +60,7 @@ class Wireframe : Overlay {
     }
 
     show_wire_ = state.is_wireframe_mode || state.show_wireframes();
+    has_draws_ = false;
 
     const bool is_selection = res.is_selection();
     const bool do_smooth_lines = (U.gpu_flag & USER_GPU_FLAG_OVERLAY_SMOOTH_WIRE) != 0;
@@ -139,18 +142,21 @@ class Wireframe : Overlay {
     switch (ob_ref.object->type) {
       case OB_CURVES_LEGACY: {
         gpu::Batch *geom = DRW_cache_curve_edge_wire_get(ob_ref.object);
+        has_draws_ = true;
         coloring.curves_ps_->draw(
             geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
         break;
       }
       case OB_FONT: {
         gpu::Batch *geom = DRW_cache_text_edge_wire_get(ob_ref.object);
+        has_draws_ = true;
         coloring.curves_ps_->draw(
             geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
         break;
       }
       case OB_SURF: {
         gpu::Batch *geom = DRW_cache_surf_edge_wire_get(ob_ref.object);
+        has_draws_ = true;
         coloring.curves_ps_->draw(
             geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
         break;
@@ -162,6 +168,7 @@ class Wireframe : Overlay {
         if (show_surface_wire) {
           gpu::Batch *geom = DRW_cache_grease_pencil_face_wireframe_get(state.scene,
                                                                         ob_ref.object);
+          has_draws_ = true;
           coloring.curves_ps_->draw(
               geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
         }
@@ -185,6 +192,7 @@ class Wireframe : Overlay {
             ResourceHandleRange handle = manager.unique_handle(ob_ref);
 
             for (SculptBatch &batch : sculpt_batches_get(ob_ref.object, SCULPT_BATCH_WIREFRAME)) {
+              has_draws_ = true;
               coloring.mesh_all_edges_ps_->draw(batch.batch, handle);
             }
           }
@@ -193,6 +201,7 @@ class Wireframe : Overlay {
              * Otherwise the wireframe will conflict with the edit cage drawing and produce
              * unpleasant aliasing. */
             gpu::Batch *geom = DRW_cache_mesh_face_wireframe_get(ob_ref.object);
+            has_draws_ = true;
             (all_edges ? coloring.mesh_all_edges_ps_ : coloring.mesh_ps_)
                 ->draw(geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
@@ -204,10 +213,12 @@ class Wireframe : Overlay {
           gpu::Batch *geom;
           if ((mesh.edges_num == 0) && (mesh.verts_num > 0)) {
             geom = DRW_cache_mesh_all_verts_get(ob_ref.object);
+            has_draws_ = true;
             coloring.points_ps_->draw(
                 geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
           else if ((geom = DRW_cache_mesh_loose_edges_get(ob_ref.object))) {
+            has_draws_ = true;
             coloring.mesh_all_edges_ps_->draw(
                 geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
@@ -220,11 +231,13 @@ class Wireframe : Overlay {
           gpu::Batch *geom_pointcloud = DRW_pointcloud_batch_cache_get_dots(ob_ref.object);
           gpu::Batch *geom_gsplat = DRW_gsplat_batch_cache_get_dots(ob_ref.object);
           if (geom_pointcloud) {
+            has_draws_ = true;
             coloring.pointcloud_ps_->draw(
                 geom_pointcloud, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
           if (geom_gsplat) {
             draw::gsplat_sub_pass_setup(*coloring.gsplat_ps_, ob_ref, res_handle, nullptr);
+            has_draws_ = true;
             coloring.gsplat_ps_->draw(
                 geom_gsplat, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
@@ -240,10 +253,12 @@ class Wireframe : Overlay {
           if (DRW_object_get_data_for_drawing<Volume>(*ob_ref.object).display.wireframe_type ==
               VOLUME_WIREFRAME_POINTS)
           {
+            has_draws_ = true;
             coloring.points_ps_->draw(
                 geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
           else {
+            has_draws_ = true;
             coloring.mesh_all_edges_ps_->draw(
                 geom, manager.unique_handle(ob_ref), res.select_id(ob_ref).get());
           }
@@ -268,7 +283,8 @@ class Wireframe : Overlay {
 
   void copy_depth(TextureRef &depth_tx)
   {
-    if (!enabled_ || !do_depth_copy_workaround_) {
+    /* Web (RAM): nothing to draw = no full-res depth copy (+ pool texture) every frame. */
+    if (!enabled_ || !do_depth_copy_workaround_ || !has_draws_) {
       return;
     }
 
@@ -284,6 +300,10 @@ class Wireframe : Overlay {
   void draw_line(Framebuffer &framebuffer, Manager &manager, View &view) final
   {
     if (!enabled_) {
+      return;
+    }
+
+    if (!has_draws_) {
       return;
     }
 
