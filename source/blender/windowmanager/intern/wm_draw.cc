@@ -1581,8 +1581,69 @@ uint8_t *WM_window_pixels_read(bContext *C, wmWindow *win, int r_size[2])
   return WM_window_pixels_read_from_offscreen(C, win, r_size);
 }
 
+#ifdef __EMSCRIPTEN__
+#  include <emscripten/emscripten.h>
+/* H72 (web): no synchronous GPU readback (no JSPI), so offscreen pixel reads return zeros
+ * (eyedropper picked black). The window canvas is an OffscreenCanvas owned by this pthread:
+ * read the pixel synchronously through a 1x1 2D canvas instead. Same values as the
+ * offscreen path (display-referred 8-bit). `pos` is bottom-up window pixels. */
+static bool wm_window_pixels_read_sample_web_canvas(bContext *C,
+                                                   wmWindow *win,
+                                                   const int pos[2],
+                                                   float r_col[3])
+{
+  /* The canvas texture only holds pixels inside the task that drew it (the browser presents and
+   * drops it when the task yields): redraw + swap the window now, then read in the same task. */
+  wm_window_make_drawable(CTX_wm_manager(C), win);
+  wm_window_swap_buffer_acquire(win);
+  wm_draw_window(C, win);
+  wm_window_swap_buffer_release(win);
+  float rgb[3];
+  const int ok = EM_ASM_INT(
+      {
+        try {
+          var t = (typeof GL !== 'undefined' && GL.offscreenCanvases) ? GL.offscreenCanvases['canvas'] : null;
+          var c = (t && t.offscreenCanvas) ? t.offscreenCanvas : t;
+          if (!c || !c.width) {
+            return 0;
+          }
+          var x = $0;
+          var y = c.height - 1 - $1;
+          if (x < 0 || y < 0 || x >= c.width || y >= c.height) {
+            return 0;
+          }
+          var s = Module.__wmPickCanvas || (Module.__wmPickCanvas = new OffscreenCanvas(1, 1));
+          var g = s.getContext('2d', {willReadFrequently : true});
+          g.clearRect(0, 0, 1, 1);
+          g.drawImage(c, x, y, 1, 1, 0, 0, 1, 1);
+          var d = g.getImageData(0, 0, 1, 1).data;
+          HEAPF32[($2 >> 2) + 0] = d[0] / 255;
+          HEAPF32[($2 >> 2) + 1] = d[1] / 255;
+          HEAPF32[($2 >> 2) + 2] = d[2] / 255;
+          return 1;
+        }
+        catch (e) {
+          return 0;
+        }
+      },
+      pos[0],
+      pos[1],
+      rgb);
+  if (!ok) {
+    return false;
+  }
+  copy_v3_v3(r_col, rgb);
+  return true;
+}
+#endif
+
 bool WM_window_pixels_read_sample(bContext *C, wmWindow *win, const int pos[2], float r_col[3])
 {
+#ifdef __EMSCRIPTEN__
+  if (wm_window_pixels_read_sample_web_canvas(C, win, pos, r_col)) {
+    return true;
+  }
+#endif
   if (wm_window_pixels_read_use_frontbuffer()) {
     WM_window_pixels_read_sample_from_frontbuffer(CTX_wm_manager(C), win, pos, r_col);
     return true;
