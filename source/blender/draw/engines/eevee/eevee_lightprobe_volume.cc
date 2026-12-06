@@ -39,11 +39,41 @@ void VolumeProbeModule::init()
   uint atlas_col_count = 0;
   uint atlas_row_count = 0;
 
+#ifdef __EMSCRIPTEN__
+  /* RAM (web): the 16 MB+ pool is only used by baked irradiance volumes; the world needs a
+   * single brick. In the viewport, while no loaded grid has baked data, allocate one brick row
+   * (64x4x17). A grid that then fails to get bricks switches to the full pool (next redraw). */
+  bool want_small = inst_.is_viewport() && !need_full_atlas_;
+  for (const VolumeProbe &grid : inst_.light_probes.volume_map_.values()) {
+    const LightProbeGridCacheFrame *cache = grid.cache ? grid.cache->grid_static_cache : nullptr;
+    if (cache && (cache->baking.L0 || cache->irradiance.L0)) {
+      want_small = false;
+    }
+  }
+  const bool small_changed = assign_if_different(small_atlas_, want_small);
+#else
+  const bool small_changed = false;
+#endif
   if (assign_if_different(irradiance_pool_size_,
                           uint(inst_.scene->eevee.gi_irradiance_pool_size)) ||
-      !irradiance_atlas_tx_.is_valid())
+      !irradiance_atlas_tx_.is_valid() || small_changed)
   {
     irradiance_atlas_tx_.free();
+#ifdef __EMSCRIPTEN__
+    if (small_atlas_) {
+      constexpr eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_WRITE |
+                                         GPU_TEXTURE_USAGE_SHADER_READ |
+                                         GPU_TEXTURE_USAGE_ATTACHMENT;
+      int3 atlas_extent(IRRADIANCE_GRID_BRICK_SIZE);
+      atlas_extent.z = IRRADIANCE_GRID_BRICK_SIZE * sh_coef_len + IRRADIANCE_GRID_BRICK_SIZE / 4;
+      atlas_col_count = 16;
+      atlas_row_count = 1;
+      atlas_extent.x *= atlas_col_count;
+      irradiance_atlas_tx_.ensure_3d(gpu::TextureFormat::VOLUME_PROBE_FORMAT, atlas_extent, usage);
+      do_full_update_ = true;
+      irradiance_pool_size_alloc_ = irradiance_pool_size_; /* No size warning. */
+    }
+#endif
     /* Find highest pool size within device limits. */
     for (uint irradiance_pool_size = irradiance_pool_size_;
          irradiance_pool_size >= 16 && !irradiance_atlas_tx_.is_valid();
@@ -192,6 +222,13 @@ void VolumeProbeModule::set_view(View & /*view*/)
       grid.bricks = bricks_alloc(brick_len);
 
       if (grid.bricks.is_empty()) {
+#ifdef __EMSCRIPTEN__
+        if (small_atlas_) {
+          need_full_atlas_ = true;
+          DRW_viewport_request_redraw();
+          continue;
+        }
+#endif
         inst_.info_append_i18n("Error: Irradiance grid allocation failed");
         continue;
       }

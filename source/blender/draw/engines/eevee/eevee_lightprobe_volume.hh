@@ -230,6 +230,12 @@ class VolumeProbeModule {
   uint irradiance_pool_size_ = 0;
   /** Actual pool size allocated on device. Can be different due to limits. */
   uint irradiance_pool_size_alloc_ = 0;
+#ifdef __EMSCRIPTEN__
+  /** RAM (web): viewport atlas holds only the world brick row while no grid needs bricks. */
+  bool small_atlas_ = false;
+  /** A grid failed to get bricks from the small atlas: use the full pool from now on. */
+  bool need_full_atlas_ = false;
+#endif
 
   /** Display debug data. */
   PassSimple debug_ps_ = {"VolumeProbeModule.Debug"};
