@@ -1573,8 +1573,17 @@ static bool wm_window_pixels_read_use_frontbuffer()
   return true;
 }
 
+#ifdef __EMSCRIPTEN__
+static uint8_t *wm_window_pixels_read_web_canvas(bContext *C, wmWindow *win, int r_size[2]);
+#endif
+
 uint8_t *WM_window_pixels_read(bContext *C, wmWindow *win, int r_size[2])
 {
+#ifdef __EMSCRIPTEN__
+  if (uint8_t *rect = wm_window_pixels_read_web_canvas(C, win, r_size)) {
+    return rect;
+  }
+#endif
   if (wm_window_pixels_read_use_frontbuffer()) {
     return WM_window_pixels_read_from_frontbuffer(CTX_wm_manager(C), win, r_size);
   }
@@ -1587,17 +1596,63 @@ uint8_t *WM_window_pixels_read(bContext *C, wmWindow *win, int r_size[2])
  * (eyedropper picked black). The window canvas is an OffscreenCanvas owned by this pthread:
  * read the pixel synchronously through a 1x1 2D canvas instead. Same values as the
  * offscreen path (display-referred 8-bit). `pos` is bottom-up window pixels. */
+/* The canvas texture only holds pixels inside the task that drew it (the browser presents and
+ * drops it when the task yields): redraw + swap the window now, then read in the same task. */
+static void wm_web_canvas_redraw(bContext *C, wmWindow *win)
+{
+  wm_window_make_drawable(CTX_wm_manager(C), win);
+  wm_window_swap_buffer_acquire(win);
+  wm_draw_window(C, win);
+  wm_window_swap_buffer_release(win);
+}
+
+/* Whole window (screenshot, asset preview capture): RGBA8 rows bottom-up like the GL read. */
+static uint8_t *wm_window_pixels_read_web_canvas(bContext *C, wmWindow *win, int r_size[2])
+{
+  const int2 win_size = WM_window_native_pixel_size(win);
+  const int w = win_size[0], h = win_size[1];
+  wm_web_canvas_redraw(C, win);
+  uint8_t *rect = MEM_new_array_uninitialized<uint8_t>(4 * size_t(w) * size_t(h), __func__);
+  const int ok = EM_ASM_INT(
+      {
+        try {
+          var t = (typeof GL !== 'undefined' && GL.offscreenCanvases) ? GL.offscreenCanvases['canvas'] : null;
+          var c = (t && t.offscreenCanvas) ? t.offscreenCanvas : t;
+          if (!c || c.width != $0 || c.height != $1) {
+            return 0;
+          }
+          var s = new OffscreenCanvas($0, $1);
+          var g = s.getContext('2d');
+          g.drawImage(c, 0, 0);
+          var d = g.getImageData(0, 0, $0, $1).data;
+          var row = $0 * 4;
+          for (var y = 0; y < $1; y++) {
+            HEAPU8.set(d.subarray(y * row, (y + 1) * row), $2 + ($1 - 1 - y) * row);
+          }
+          return 1;
+        }
+        catch (e) {
+          return 0;
+        }
+      },
+      w,
+      h,
+      rect);
+  if (!ok) {
+    MEM_delete_void(static_cast<void *>(rect));
+    return nullptr;
+  }
+  r_size[0] = w;
+  r_size[1] = h;
+  return rect;
+}
+
 static bool wm_window_pixels_read_sample_web_canvas(bContext *C,
                                                    wmWindow *win,
                                                    const int pos[2],
                                                    float r_col[3])
 {
-  /* The canvas texture only holds pixels inside the task that drew it (the browser presents and
-   * drops it when the task yields): redraw + swap the window now, then read in the same task. */
-  wm_window_make_drawable(CTX_wm_manager(C), win);
-  wm_window_swap_buffer_acquire(win);
-  wm_draw_window(C, win);
-  wm_window_swap_buffer_release(win);
+  wm_web_canvas_redraw(C, win);
   float rgb[3];
   const int ok = EM_ASM_INT(
       {
