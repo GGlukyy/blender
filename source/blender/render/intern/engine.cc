@@ -56,6 +56,12 @@
 
 namespace blender {
 
+#ifdef __EMSCRIPTEN__
+namespace gpu {
+bool wgpu_film_capture_pending(); /* webgpu_context.cc */
+}
+#endif
+
 /* Render Engine Types */
 
 ListBaseT<RenderEngineType> R_engines = {nullptr, nullptr};
@@ -1166,17 +1172,22 @@ bool RE_engine_render(Render *re, bool do_all)
   if (re->r.mode & R_EDGE_FRS) {
 #  ifdef __EMSCRIPTEN__
     /* Web: Freestyle needs two GPU film readbacks (scene + strokes) and composites them on the
-     * CPU, but the film only reaches the CPU asynchronously after the render. The strokes would
-     * be composited onto empty pixels and then overwritten, so skip them and say so. */
-    if (re->reports) {
-      BKE_report(re->reports,
-                 RPT_WARNING,
-                 "Freestyle is not supported in the web build, rendered without it");
+     * CPU. With the synchronous canvas readback (nothing pending) that works as on desktop; if the
+     * film only reaches the CPU asynchronously the strokes would be composited onto empty pixels
+     * and then overwritten, so skip them and say so. */
+    if (gpu::wgpu_film_capture_pending()) {
+      if (re->reports) {
+        BKE_report(re->reports,
+                   RPT_WARNING,
+                   "Freestyle is not supported in the web build, rendered without it");
+      }
     }
-#  else
-    CLOG_INFO(&LOG, "Rendering freestyle");
-    RE_RenderFreestyleExternal(re);
+    else
 #  endif
+    {
+      CLOG_INFO(&LOG, "Rendering freestyle");
+      RE_RenderFreestyleExternal(re);
+    }
   }
 #endif
 

@@ -3001,6 +3001,122 @@ bool WebGPUContext::read_small_sync(WGPUTexture tex,
   return true;
 }
 
+/* Readback scope for callers that need pixels NOW (web: no sync buffer map without JSPI), e.g.
+ * View ▸ Viewport Render Image and .blend thumbnails (ED_view3d_draw_offscreen_imbuf). Inside the
+ * scope read_color_sync reads through a canvas instead: copy the region into a temp texture, a
+ * fragment shader writes the raw float32 bits of every texel as RGB bytes (alpha 1, 6 canvas rows
+ * per texel row) into an rgba8unorm WebGPU OffscreenCanvas, and a 2D canvas reads them back with
+ * getImageData in the same task (same trick as the eyedropper/screenshot read in wm_draw.cc,
+ * but lossless for float targets). Outside the scope the F12 async film capture is unchanged. */
+static int g_canvas_read_scope = 0;
+
+void wgpu_canvas_read_scope(int delta)
+{
+  g_canvas_read_scope = std::max(0, g_canvas_read_scope + delta);
+}
+
+/* RGBA float32 of the region into `outp` (w*h*4, rows bottom-up like the GL read). */
+EM_JS(int, wgpu_canvas_read_js, (int devp, int texp, int x, int y, int w, int h, int layer, int mip, float *outp), {
+        try {
+          var dev = WebGPU.getJsObject(devp), src = WebGPU.getJsObject(texp);
+          var out = outp >> 2;
+          var fmt = String(src.format).replace('-srgb', '');
+          if (!/^(r8unorm|rg8unorm|rgba8unorm|bgra8unorm|rgb10a2unorm|rg11b10ufloat|(r|rg|rgba)(16|32)float)$/.test(fmt)) {
+            return 0;
+          }
+          var R = Module.__wgpuCanvasRead;
+          if (!R || R.dev !== dev) {
+            var code = 'struct P { org : vec2u, row0 : u32, pad : u32 };' +
+                       '@group(0) @binding(0) var t : texture_2d<f32>;' +
+                       '@group(0) @binding(1) var<uniform> p : P;' +
+                       '@vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {' +
+                       '  let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(q * 2.0 - 1.0, 0.0, 1.0); }' +
+                       '@fragment fn fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {' +
+                       '  let cx = u32(pos.x); let cy = u32(pos.y); let k = cy % 6u;' +
+                       '  let v = bitcast<vec4u>(textureLoad(t, vec2u(cx, p.row0 + cy / 6u), 0));' +
+                       '  var b = array<u32, 18>();' +
+                       '  for (var c = 0u; c < 4u; c++) { for (var j = 0u; j < 4u; j++) { b[c * 4u + j] = (v[c] >> (8u * j)) & 255u; } }' +
+                       '  return vec4f(f32(b[3u * k]), f32(b[3u * k + 1u]), f32(b[3u * k + 2u]), 255.0) / 255.0; }';
+            var mod = dev.createShaderModule({code : code});
+            var bgl = dev.createBindGroupLayout({entries : [
+              {binding : 0, visibility : GPUShaderStage.FRAGMENT, texture : {sampleType : 'unfilterable-float'}},
+              {binding : 1, visibility : GPUShaderStage.FRAGMENT, buffer : {type : 'uniform'}}
+            ]});
+            var pipe = dev.createRenderPipeline({
+              layout : dev.createPipelineLayout({bindGroupLayouts : [bgl]}),
+              vertex : {module : mod, entryPoint : 'vs'},
+              fragment : {module : mod, entryPoint : 'fs', targets : [{format : 'rgba8unorm'}]},
+              primitive : {topology : 'triangle-list'}
+            });
+            R = Module.__wgpuCanvasRead = {dev : dev, bgl : bgl, pipe : pipe};
+          }
+          var tmp = dev.createTexture({size : [w, h], format : fmt,
+                                       usage : GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+                                       label : 'canvas_read_tmp'});
+          var enc = dev.createCommandEncoder();
+          enc.copyTextureToTexture({texture : src, mipLevel : mip, origin : [x, y, layer]},
+                                   {texture : tmp}, [w, h, 1]);
+          dev.queue.submit([enc.finish()]);
+          var maxDim = Math.min(dev.limits.maxTextureDimension2D, 8192);
+          var rowsPer = Math.max(1, Math.min(h, Math.floor(Math.min(maxDim, 1024) / 6))); /* canvas strips <= 1024 rows (iPad RAM) */
+          var bytes = new Uint8Array(16 * w * h);
+          var ubuf = dev.createBuffer({size : 16, usage : GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+          var view = tmp.createView();
+          for (var r0 = 0; r0 < h; r0 += rowsPer) {
+            var n = Math.min(rowsPer, h - r0), ch = n * 6;
+            dev.queue.writeBuffer(ubuf, 0, new Uint32Array([0, 0, r0, 0]));
+            var cv = new OffscreenCanvas(w, ch);
+            var cx = cv.getContext('webgpu');
+            cx.configure({device : dev, format : 'rgba8unorm', alphaMode : 'opaque',
+                          usage : GPUTextureUsage.RENDER_ATTACHMENT});
+            var e2 = dev.createCommandEncoder();
+            var pass = e2.beginRenderPass({colorAttachments : [{view : cx.getCurrentTexture().createView(),
+                                                               loadOp : 'clear', storeOp : 'store',
+                                                               clearValue : [0, 0, 0, 1]}]});
+            pass.setPipeline(R.pipe);
+            pass.setBindGroup(0, dev.createBindGroup({layout : R.bgl, entries : [
+              {binding : 0, resource : view}, {binding : 1, resource : {buffer : ubuf}}
+            ]}));
+            pass.draw(3);
+            pass.end();
+            dev.queue.submit([e2.finish()]);
+            var s2 = new OffscreenCanvas(w, ch);
+            var g = s2.getContext('2d', {willReadFrequently : true});
+            g.drawImage(cv, 0, 0);
+            var d = g.getImageData(0, 0, w, ch).data;
+            if (d[3] != 255 || d[d.length - 1] != 255) {
+              throw 'canvas read gave no pixels (alpha ' + d[3] + ')';
+            }
+            for (var cy = 0; cy < ch; cy++) {
+              var k = cy % 6, base = ((r0 + ((cy / 6) | 0)) * w) * 16 + 3 * k, src4 = cy * w * 4;
+              var cnt = (k == 5) ? 1 : 3;
+              for (var i = 0; i < w; i++) {
+                var o = base + i * 16, s4 = src4 + i * 4;
+                bytes[o] = d[s4];
+                if (cnt == 3) {
+                  bytes[o + 1] = d[s4 + 1];
+                  bytes[o + 2] = d[s4 + 2];
+                }
+              }
+            }
+          }
+          tmp.destroy();
+          ubuf.destroy();
+          (HEAPF32.buffer === wasmMemory.buffer ? HEAPF32 : new Float32Array(wasmMemory.buffer)).set(new Float32Array(bytes.buffer), out);
+          return 1;
+        }
+        catch (e) {
+          console.error('WGPU_CANVAS_READ failed ' + e);
+          return 0;
+        }
+});
+
+static bool wgpu_read_canvas_sync(
+    WGPUDevice dev, WGPUTexture tex, int x, int y, int w, int h, int layer, int mip, float *r_rgba)
+{
+  return wgpu_canvas_read_js(int(intptr_t(dev)), int(intptr_t(tex)), x, y, w, h, layer, mip, r_rgba) != 0;
+}
+
 bool WebGPUContext::read_color_sync(WGPUTexture tex,
                                     WGPUTextureFormat fmt,
                                     int x,
@@ -3015,6 +3131,43 @@ bool WebGPUContext::read_color_sync(WGPUTexture tex,
 {
   if (device_ == nullptr || tex == nullptr || w <= 0 || h <= 0) {
     return false;
+  }
+  /* Every colour read (F12 film + passes) goes through the canvas, so the render pipeline sees
+   * real pixels synchronously (compositor passes, Freestyle; no deferred film/compositor/write).
+   * If the canvas read fails (e.g. a browser without WebGPU-canvas drawImage) it falls through to
+   * the asynchronous film capture below. Kill switch: WGPU_CANVAS_READ_OFF. */
+  static const bool canvas_read_all = getenv("WGPU_CANVAS_READ_OFF") == nullptr;
+  if ((g_canvas_read_scope > 0 || canvas_read_all) && channels >= 1 && channels <= 4 &&
+      (dst_format == GPU_DATA_FLOAT || dst_format == GPU_DATA_UBYTE))
+  {
+    submit();
+    std::vector<float> rgba(size_t(w) * size_t(h) * 4);
+    if (wgpu_read_canvas_sync(device_, tex, x, y, w, h, std::max(layer, 0), std::max(mip, 0), rgba.data())) {
+      const size_t n = size_t(w) * size_t(h);
+      if (dst_format == GPU_DATA_FLOAT) {
+        float *out = static_cast<float *>(r_data);
+        for (size_t i = 0; i < n; i++) {
+          for (int c = 0; c < channels; c++) {
+            out[i * channels + c] = rgba[i * 4 + c];
+          }
+        }
+      }
+      else {
+        uint8_t *out = static_cast<uint8_t *>(r_data);
+        for (size_t i = 0; i < n; i++) {
+          for (int c = 0; c < channels; c++) {
+            out[i * channels + c] = uint8_t(std::clamp(rgba[i * 4 + c], 0.0f, 1.0f) * 255.0f + 0.5f);
+          }
+        }
+      }
+      static int s_logged = 0;
+      if (s_logged < 4) {
+        s_logged++;
+        fprintf(stderr, "WGPU_CANVAS_READ %dx%d fmt=%d ch=%d ok\n", w, h, int(fmt), channels);
+        fflush(stderr);
+      }
+      return true;
+    }
   }
   /* CPython's Emscripten C-call trampoline (a JS frame) sits on the stack during
    * the Python-driven render, so JSPI cannot suspend here for a synchronous map.

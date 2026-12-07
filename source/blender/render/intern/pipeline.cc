@@ -1402,7 +1402,9 @@ static void do_render_compositor(Render *re)
   /* Web: the render film reaches the CPU only asynchronously (the GPU device would read zeros),
    * so the compositor must not run on the empty input. Single-scene still renders defer it until
    * the readback is injected (RE_web_run_pending_compositor); others keep the plain render. */
-  if (bke::compositor::is_enabled(*re->pipeline_scene_eval,
+  /* Film read synchronously (canvas readback, nothing pending): run the compositor as on desktop. */
+  if (gpu::wgpu_film_capture_pending() &&
+      bke::compositor::is_enabled(*re->pipeline_scene_eval,
                                   bke::compositor::ExecutionMode::Render))
   {
     if (gpu::wgpu_film_capture_pending() && !(re->flag & R_ANIMATION) &&

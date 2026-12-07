@@ -30,6 +30,7 @@
 #ifdef __EMSCRIPTEN__
 namespace blender::gpu {
 void wgpu_film_gp_capture_arm(bool on); /* webgpu_context.cc */
+bool wgpu_film_capture_pending();
 }
 #endif
 
@@ -97,11 +98,14 @@ static void render_init_buffers(const DRWContext *draw_ctx,
   }
 
 #ifdef __EMSCRIPTEN__
-  /* H60: on the web the CPU Combined/Depth passes are not filled yet (the engine's film arrives
-   * asynchronously, depth reads return zeros): draw over transparent black with a cleared depth,
-   * the result is composited over the film later. Limitation: scene objects don't occlude strokes. */
-  pix_z = nullptr;
-  pix_col = nullptr;
+  /* H60: when the engine's film arrives asynchronously (canvas readback failed) the CPU
+   * Combined/Depth passes are not filled yet: draw over transparent black with a cleared depth,
+   * the result is composited over the film later. Limitation: scene objects don't occlude strokes.
+   * With the synchronous canvas readback nothing is pending → desktop path. */
+  if (gpu::wgpu_film_capture_pending()) {
+    pix_z = nullptr;
+    pix_col = nullptr;
+  }
 #endif
   if (pix_z) {
     /* Depth need to be remapped to [0..1] range. */

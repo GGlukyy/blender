@@ -95,6 +95,12 @@ namespace blender {
 
 #define VIEW3D_OVERLAY_LINEHEIGHT (ui::style_get()->widget.points * UI_SCALE_FAC * 1.6f)
 
+#ifdef __EMSCRIPTEN__
+namespace gpu {
+void wgpu_canvas_read_scope(int delta); /* webgpu_context.cc */
+}
+#endif
+
 /* -------------------------------------------------------------------- */
 /** \name General Functions
  * \{ */
@@ -2097,12 +2103,19 @@ ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
                            ofs,
                            viewport);
 
+#ifdef __EMSCRIPTEN__
+  /* No sync GPU readback on the web: read through a canvas (Viewport Render, thumbnails). */
+  gpu::wgpu_canvas_read_scope(1);
+#endif
   if (ibuf->float_data()) {
     GPU_offscreen_read_color(ofs, GPU_DATA_FLOAT, ibuf->float_data_for_write());
   }
   else if (ibuf->byte_data()) {
     GPU_offscreen_read_color(ofs, GPU_DATA_UBYTE, ibuf->byte_data_for_write());
   }
+#ifdef __EMSCRIPTEN__
+  gpu::wgpu_canvas_read_scope(-1);
+#endif
 
   /* unbind */
   GPU_offscreen_unbind(ofs, true);
