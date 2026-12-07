@@ -3015,107 +3015,128 @@ void wgpu_canvas_read_scope(int delta)
   g_canvas_read_scope = std::max(0, g_canvas_read_scope + delta);
 }
 
+/* Shared encoder: texture view (w x h, float or uint) → raw texel bytes (B = 16 float RGBA32 or 4 uint
+ * R32 per texel; uint = for a later storage-buffer read, see out/h71_canvas_bake_try.patch) through rgba8unorm canvases. Each canvas pixel carries 3 bytes (alpha 255), K canvas
+ * rows per texel row (K = 6 float, 2 uint). */
+EM_JS(void, wgpu_canvas_read_init_js, (), {
+  if (Module.__wgpuCanvasEncode) {
+    return;
+  }
+  Module.__wgpuCanvasEncode = function(dev, view, w, h, uint) {
+    var R = Module.__wgpuCanvasRead;
+    if (!R || R.dev !== dev) {
+      R = Module.__wgpuCanvasRead = {dev : dev};
+      for (var u = 0; u < 2; u++) {
+        var K = u ? 2 : 6, B = u ? 4 : 16;
+        var code = 'struct P { row0 : u32, a : u32, b : u32, c : u32 };' +
+                   '@group(0) @binding(0) var t : texture_2d<' + (u ? 'u32' : 'f32') + '>;' +
+                   '@group(0) @binding(1) var<uniform> p : P;' +
+                   '@vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {' +
+                   '  let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(q * 2.0 - 1.0, 0.0, 1.0); }' +
+                   '@fragment fn fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {' +
+                   '  let cx = u32(pos.x); let cy = u32(pos.y); let k = cy % ' + K + 'u;' +
+                   '  let v = bitcast<vec4u>(textureLoad(t, vec2u(cx, p.row0 + cy / ' + K + 'u), 0));' +
+                   '  var b = array<u32, ' + (3 * K) + '>();' +
+                   '  for (var c = 0u; c < ' + (B / 4) + 'u; c++) { for (var j = 0u; j < 4u; j++) { b[c * 4u + j] = (v[c] >> (8u * j)) & 255u; } }' +
+                   '  return vec4f(f32(b[3u * k]), f32(b[3u * k + 1u]), f32(b[3u * k + 2u]), 255.0) / 255.0; }';
+        var mod = dev.createShaderModule({code : code});
+        var bgl = dev.createBindGroupLayout({entries : [
+          {binding : 0, visibility : GPUShaderStage.FRAGMENT, texture : {sampleType : u ? 'uint' : 'unfilterable-float'}},
+          {binding : 1, visibility : GPUShaderStage.FRAGMENT, buffer : {type : 'uniform'}}
+        ]});
+        R[u] = {bgl : bgl, pipe : dev.createRenderPipeline({
+          layout : dev.createPipelineLayout({bindGroupLayouts : [bgl]}),
+          vertex : {module : mod, entryPoint : 'vs'},
+          fragment : {module : mod, entryPoint : 'fs', targets : [{format : 'rgba8unorm'}]},
+          primitive : {topology : 'triangle-list'}
+        })};
+      }
+    }
+    var P = R[uint ? 1 : 0], K = uint ? 2 : 6, B = uint ? 4 : 16;
+    var maxDim = Math.min(dev.limits.maxTextureDimension2D, 1024); /* canvas strips <= 1024 rows (iPad RAM) */
+    var rowsPer = Math.max(1, Math.min(h, Math.floor(maxDim / K)));
+    var bytes = new Uint8Array(B * w * h);
+    var ubuf = dev.createBuffer({size : 16, usage : GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+    try {
+      for (var r0 = 0; r0 < h; r0 += rowsPer) {
+        var n = Math.min(rowsPer, h - r0), ch = n * K;
+        dev.queue.writeBuffer(ubuf, 0, new Uint32Array([r0, 0, 0, 0]));
+        var cv = new OffscreenCanvas(w, ch);
+        var cx = cv.getContext('webgpu');
+        cx.configure({device : dev, format : 'rgba8unorm', alphaMode : 'opaque',
+                      usage : GPUTextureUsage.RENDER_ATTACHMENT});
+        var e2 = dev.createCommandEncoder();
+        var pass = e2.beginRenderPass({colorAttachments : [{view : cx.getCurrentTexture().createView(),
+                                                           loadOp : 'clear', storeOp : 'store',
+                                                           clearValue : [0, 0, 0, 1]}]});
+        pass.setPipeline(P.pipe);
+        pass.setBindGroup(0, dev.createBindGroup({layout : P.bgl, entries : [
+          {binding : 0, resource : view}, {binding : 1, resource : {buffer : ubuf}}
+        ]}));
+        pass.draw(3);
+        pass.end();
+        dev.queue.submit([e2.finish()]);
+        var s2 = new OffscreenCanvas(w, ch);
+        var g = s2.getContext('2d', {willReadFrequently : true});
+        g.drawImage(cv, 0, 0);
+        var d = g.getImageData(0, 0, w, ch).data;
+        if (d[3] != 255 || d[d.length - 1] != 255) {
+          throw 'canvas read gave no pixels (alpha ' + d[3] + ')';
+        }
+        for (var cy = 0; cy < ch; cy++) {
+          var k = cy % K, base = ((r0 + ((cy / K) | 0)) * w) * B + 3 * k, src4 = cy * w * 4;
+          var cnt = Math.min(3, B - 3 * k);
+          for (var i = 0; i < w; i++) {
+            var o = base + i * B, s4 = src4 + i * 4;
+            for (var c = 0; c < cnt; c++) {
+              bytes[o + c] = d[s4 + c];
+            }
+          }
+        }
+      }
+    }
+    finally {
+      ubuf.destroy();
+    }
+    return bytes;
+  };
+});
+
 /* RGBA float32 of the region into `outp` (w*h*4, rows bottom-up like the GL read). */
 EM_JS(int, wgpu_canvas_read_js, (int devp, int texp, int x, int y, int w, int h, int layer, int mip, float *outp), {
-        try {
-          var dev = WebGPU.getJsObject(devp), src = WebGPU.getJsObject(texp);
-          var out = outp >> 2;
-          var fmt = String(src.format).replace('-srgb', '');
-          if (!/^(r8unorm|rg8unorm|rgba8unorm|bgra8unorm|rgb10a2unorm|rg11b10ufloat|(r|rg|rgba)(16|32)float)$/.test(fmt)) {
-            return 0;
-          }
-          var R = Module.__wgpuCanvasRead;
-          if (!R || R.dev !== dev) {
-            var code = 'struct P { org : vec2u, row0 : u32, pad : u32 };' +
-                       '@group(0) @binding(0) var t : texture_2d<f32>;' +
-                       '@group(0) @binding(1) var<uniform> p : P;' +
-                       '@vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {' +
-                       '  let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(q * 2.0 - 1.0, 0.0, 1.0); }' +
-                       '@fragment fn fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {' +
-                       '  let cx = u32(pos.x); let cy = u32(pos.y); let k = cy % 6u;' +
-                       '  let v = bitcast<vec4u>(textureLoad(t, vec2u(cx, p.row0 + cy / 6u), 0));' +
-                       '  var b = array<u32, 18>();' +
-                       '  for (var c = 0u; c < 4u; c++) { for (var j = 0u; j < 4u; j++) { b[c * 4u + j] = (v[c] >> (8u * j)) & 255u; } }' +
-                       '  return vec4f(f32(b[3u * k]), f32(b[3u * k + 1u]), f32(b[3u * k + 2u]), 255.0) / 255.0; }';
-            var mod = dev.createShaderModule({code : code});
-            var bgl = dev.createBindGroupLayout({entries : [
-              {binding : 0, visibility : GPUShaderStage.FRAGMENT, texture : {sampleType : 'unfilterable-float'}},
-              {binding : 1, visibility : GPUShaderStage.FRAGMENT, buffer : {type : 'uniform'}}
-            ]});
-            var pipe = dev.createRenderPipeline({
-              layout : dev.createPipelineLayout({bindGroupLayouts : [bgl]}),
-              vertex : {module : mod, entryPoint : 'vs'},
-              fragment : {module : mod, entryPoint : 'fs', targets : [{format : 'rgba8unorm'}]},
-              primitive : {topology : 'triangle-list'}
-            });
-            R = Module.__wgpuCanvasRead = {dev : dev, bgl : bgl, pipe : pipe};
-          }
-          var tmp = dev.createTexture({size : [w, h], format : fmt,
-                                       usage : GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-                                       label : 'canvas_read_tmp'});
-          var enc = dev.createCommandEncoder();
-          enc.copyTextureToTexture({texture : src, mipLevel : mip, origin : [x, y, layer]},
-                                   {texture : tmp}, [w, h, 1]);
-          dev.queue.submit([enc.finish()]);
-          var maxDim = Math.min(dev.limits.maxTextureDimension2D, 8192);
-          var rowsPer = Math.max(1, Math.min(h, Math.floor(Math.min(maxDim, 1024) / 6))); /* canvas strips <= 1024 rows (iPad RAM) */
-          var bytes = new Uint8Array(16 * w * h);
-          var ubuf = dev.createBuffer({size : 16, usage : GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
-          var view = tmp.createView();
-          for (var r0 = 0; r0 < h; r0 += rowsPer) {
-            var n = Math.min(rowsPer, h - r0), ch = n * 6;
-            dev.queue.writeBuffer(ubuf, 0, new Uint32Array([0, 0, r0, 0]));
-            var cv = new OffscreenCanvas(w, ch);
-            var cx = cv.getContext('webgpu');
-            cx.configure({device : dev, format : 'rgba8unorm', alphaMode : 'opaque',
-                          usage : GPUTextureUsage.RENDER_ATTACHMENT});
-            var e2 = dev.createCommandEncoder();
-            var pass = e2.beginRenderPass({colorAttachments : [{view : cx.getCurrentTexture().createView(),
-                                                               loadOp : 'clear', storeOp : 'store',
-                                                               clearValue : [0, 0, 0, 1]}]});
-            pass.setPipeline(R.pipe);
-            pass.setBindGroup(0, dev.createBindGroup({layout : R.bgl, entries : [
-              {binding : 0, resource : view}, {binding : 1, resource : {buffer : ubuf}}
-            ]}));
-            pass.draw(3);
-            pass.end();
-            dev.queue.submit([e2.finish()]);
-            var s2 = new OffscreenCanvas(w, ch);
-            var g = s2.getContext('2d', {willReadFrequently : true});
-            g.drawImage(cv, 0, 0);
-            var d = g.getImageData(0, 0, w, ch).data;
-            if (d[3] != 255 || d[d.length - 1] != 255) {
-              throw 'canvas read gave no pixels (alpha ' + d[3] + ')';
-            }
-            for (var cy = 0; cy < ch; cy++) {
-              var k = cy % 6, base = ((r0 + ((cy / 6) | 0)) * w) * 16 + 3 * k, src4 = cy * w * 4;
-              var cnt = (k == 5) ? 1 : 3;
-              for (var i = 0; i < w; i++) {
-                var o = base + i * 16, s4 = src4 + i * 4;
-                bytes[o] = d[s4];
-                if (cnt == 3) {
-                  bytes[o + 1] = d[s4 + 1];
-                  bytes[o + 2] = d[s4 + 2];
-                }
-              }
-            }
-          }
-          tmp.destroy();
-          ubuf.destroy();
-          (HEAPF32.buffer === wasmMemory.buffer ? HEAPF32 : new Float32Array(wasmMemory.buffer)).set(new Float32Array(bytes.buffer), out);
-          return 1;
-        }
-        catch (e) {
-          console.error('WGPU_CANVAS_READ failed ' + e);
-          return 0;
-        }
+  try {
+    var dev = WebGPU.getJsObject(devp), src = WebGPU.getJsObject(texp);
+    var fmt = String(src.format).replace('-srgb', '');
+    if (!/^(r8unorm|rg8unorm|rgba8unorm|bgra8unorm|rgb10a2unorm|rg11b10ufloat|(r|rg|rgba)(16|32)float)$/.test(fmt)) {
+      return 0;
+    }
+    var tmp = dev.createTexture({size : [w, h], format : fmt, label : 'canvas_read_tmp',
+                                 usage : GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+    try {
+      var enc = dev.createCommandEncoder();
+      enc.copyTextureToTexture({texture : src, mipLevel : mip, origin : [x, y, layer]}, {texture : tmp}, [w, h, 1]);
+      dev.queue.submit([enc.finish()]);
+      var bytes = Module.__wgpuCanvasEncode(dev, tmp.createView(), w, h, false);
+    }
+    finally {
+      tmp.destroy();
+    }
+    (HEAPF32.buffer === wasmMemory.buffer ? HEAPF32 : new Float32Array(wasmMemory.buffer)).set(new Float32Array(bytes.buffer), outp >> 2);
+    return 1;
+  }
+  catch (e) {
+    console.error('WGPU_CANVAS_READ failed ' + e);
+    return 0;
+  }
 });
 
 static bool wgpu_read_canvas_sync(
     WGPUDevice dev, WGPUTexture tex, int x, int y, int w, int h, int layer, int mip, float *r_rgba)
 {
+  wgpu_canvas_read_init_js();
   return wgpu_canvas_read_js(int(intptr_t(dev)), int(intptr_t(tex)), x, y, w, h, layer, mip, r_rgba) != 0;
 }
+
 
 bool WebGPUContext::read_color_sync(WGPUTexture tex,
                                     WGPUTextureFormat fmt,

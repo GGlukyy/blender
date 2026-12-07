@@ -1094,17 +1094,29 @@ void WebGPUTexture::read(int /*mip*/, eGPUDataFormat format, void *dst)
     default:
       channels = 4; break;
   }
-  ctx->read_color_sync(texture_,
-                       wgpu_format_,
-                       0,
-                       0,
-                       width_get(),
-                       height_get(),
-                       format,
-                       channels,
-                       dst,
-                       view_layer_,
-                       view_mip_);
+  /* 3D / array textures (not single-layer views): the caller expects every slice. Read them one
+   * by one (works with the synchronous canvas read; the async fallback stops after slice 0). */
+  const int slices = (!is_view_ && (type_ & (GPU_TEXTURE_3D | GPU_TEXTURE_ARRAY))) ?
+                         std::max(1, depth_get()) :
+                         1;
+  const size_t slice_bytes = size_t(width_get()) * size_t(std::max(1, height_get())) * channels *
+                             ((format == GPU_DATA_UBYTE) ? 1 : 4);
+  for (int z = 0; z < slices; z++) {
+    if (!ctx->read_color_sync(texture_,
+                              wgpu_format_,
+                              0,
+                              0,
+                              width_get(),
+                              std::max(1, height_get()),
+                              format,
+                              channels,
+                              static_cast<uint8_t *>(dst) + slice_bytes * z,
+                              view_layer_ + z,
+                              view_mip_))
+    {
+      break;
+    }
+  }
 }
 
 }  // namespace blender::gpu

@@ -1504,10 +1504,29 @@ struct BakeOperatorData {
   std::string report;
 };
 
+#ifdef __EMSCRIPTEN__
+/* H71: the volume probe bake needs image atomics (surfel clusters) that WGSL does not have and
+ * synchronous GPU readbacks; on the web it either did nothing or lost the GPU device. Refuse it
+ * with a hint instead (a .blend baked on desktop shows its baked lighting here). */
+static bool lightprobe_cache_bake_web_refuse(wmOperator *op)
+{
+  BKE_report(op->reports,
+             RPT_ERROR,
+             "Light probe volume baking is not supported in the web build. Bake it in desktop "
+             "Blender and open the .blend here (baked lighting is displayed)");
+  return true;
+}
+#endif
+
 static wmOperatorStatus lightprobe_cache_bake_invoke(bContext *C,
                                                      wmOperator *op,
                                                      const wmEvent * /*event*/)
 {
+#ifdef __EMSCRIPTEN__
+  if (lightprobe_cache_bake_web_refuse(op)) {
+    return OPERATOR_CANCELLED;
+  }
+#endif
   wmWindowManager *wm = CTX_wm_manager(C);
   wmWindow *win = CTX_wm_window(C);
   ViewLayer *view_layer = CTX_data_view_layer(C);
@@ -1587,6 +1606,11 @@ static void lightprobe_cache_bake_cancel(bContext *C, wmOperator *op)
 /* Executes blocking bake. */
 static wmOperatorStatus lightprobe_cache_bake_exec(bContext *C, wmOperator *op)
 {
+#ifdef __EMSCRIPTEN__
+  if (lightprobe_cache_bake_web_refuse(op)) {
+    return OPERATOR_CANCELLED;
+  }
+#endif
   ViewLayer *view_layer = CTX_data_view_layer(C);
   Main *bmain = CTX_data_main(C);
   Scene *scene = CTX_data_scene(C);
