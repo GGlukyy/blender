@@ -3052,6 +3052,33 @@ EM_JS(void, wgpu_canvas_read_init_js, (), {
         })};
       }
     }
+    if (R.ok === undefined) {
+      /* Self-test once: a browser may colour-manage/premultiply the canvas copy (bytes would
+       * change silently). 16 rgba32float texels holding every byte value 0..255 must come back
+       * exactly, else canvas reads stay off (callers fall back to the old path). */
+      R.ok = false;
+      var pat = new Uint8Array(256);
+      for (var q = 0; q < 256; q++) {
+        pat[q] = (q * 167 + 13) & 255;
+      }
+      var tt = dev.createTexture({size : [16, 1], format : 'rgba32float', label : 'canvas_read_selftest',
+                                  usage : GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+      dev.queue.writeTexture({texture : tt}, pat, {bytesPerRow : 256}, [16, 1, 1]);
+      var got = Module.__wgpuCanvasEncodeRaw(dev, R, tt.createView(), 16, 1, false);
+      tt.destroy();
+      var same = got.length == 256;
+      for (var q = 0; same && q < 256; q++) {
+        same = got[q] == pat[q];
+      }
+      R.ok = same;
+      console.log('WGPU_CANVAS_READ selftest ' + (same ? 'ok' : 'FAILED -> canvas readback off'));
+    }
+    if (!R.ok) {
+      throw 'canvas readback disabled (selftest failed)';
+    }
+    return Module.__wgpuCanvasEncodeRaw(dev, R, view, w, h, uint);
+  };
+  Module.__wgpuCanvasEncodeRaw = function(dev, R, view, w, h, uint) {
     var P = R[uint ? 1 : 0], K = uint ? 2 : 6, B = uint ? 4 : 16;
     var maxDim = Math.min(dev.limits.maxTextureDimension2D, 1024); /* canvas strips <= 1024 rows (iPad RAM) */
     var rowsPer = Math.max(1, Math.min(h, Math.floor(maxDim / K)));
