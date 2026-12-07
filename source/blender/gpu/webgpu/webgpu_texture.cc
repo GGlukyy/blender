@@ -21,6 +21,24 @@ static WebGPUContext *ctx_get()
   return static_cast<WebGPUContext *>(Context::get());
 }
 
+/* H57: UNORM_16_16 (only user: EEVEE gbuffer normals, render target AND storage image for the
+ * extra layers incl. the thickness layer) has no core WebGPU format. It fell back to RGBA8Unorm:
+ * 8-bit normals and every storage write dropped (format mismatch with the shader's rg16) → e.g.
+ * translucent/refraction thickness 0. With texture-formats-tier1 use RG16Float (same 4 B/px, render
+ * + storage); webgpu_shader.cc declares the matching "rg16f". Without tier1: old fallback. */
+bool webgpu_rg16_as_half()
+{
+  static int v = -1;
+  if (v < 0) {
+    WebGPUContext *ctx = ctx_get();
+    if (ctx == nullptr || ctx->device() == nullptr) {
+      return false;
+    }
+    v = wgpuDeviceHasFeature(ctx->device(), WGPUFeatureName_TextureFormatsTier1) ? 1 : 0;
+  }
+  return v == 1;
+}
+
 /* Map Blender's logical texture format to the closest WebGPU format. Covers the
  * formats EEVEE/Workbench commonly use; unmapped formats fall back to RGBA8 so
  * texture creation never hard-fails (correctness for exotic formats TBD). */
@@ -35,6 +53,8 @@ WGPUTextureFormat webgpu_texture_format(TextureFormat format)
       return WGPUTextureFormat_R8Unorm;
     case TextureFormat::UNORM_8_8:
       return WGPUTextureFormat_RG8Unorm;
+    case TextureFormat::UNORM_16_16:
+      return webgpu_rg16_as_half() ? WGPUTextureFormat_RG16Float : WGPUTextureFormat_RGBA8Unorm;
     case TextureFormat::UINT_8:
       return WGPUTextureFormat_R8Uint;
     case TextureFormat::SFLOAT_16:

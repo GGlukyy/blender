@@ -249,8 +249,11 @@ class WebGPUContext : public Context {
    * occupancy prepass -> material pass relies on GL barriers for this).
    * build_bind_group() records the incoming draw's buffers; record_draw ends
    * the open pass first when they conflict with what the pass already used. */
-  std::unordered_map<WGPUBuffer, bool> pass_buffer_usage_; /* buffer -> writable */
-  std::vector<std::pair<WGPUBuffer, bool>> pending_draw_buffers_;
+  /* H57: textures too (keys are WGPUBuffer or WGPUTexture handles): a texture written as a storage
+   * image by one draw and sampled by a later draw of the same pass (EEVEE thickness amend → light
+   * eval; GL relies on an image barrier, a no-op here) is the same usage-scope error. */
+  std::unordered_map<const void *, bool> pass_buffer_usage_; /* buffer/texture -> writable */
+  std::vector<std::pair<const void *, bool>> pending_draw_buffers_;
   bool pending_draw_conflicts()
   {
     for (const auto &pb : pending_draw_buffers_) {

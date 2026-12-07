@@ -2453,6 +2453,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
     return nullptr;
   }
 
+  std::vector<bool> view_replaced(entries.size(), false); /* snapshot / dummy substitutes */
   /* Sampled-texture vs storage-texture aliasing on the SAME texture within one
    * bind group is invalid in WebGPU (per-subresource usage scopes) — sample a
    * snapshot copy instead (GL semantics: reads see pre-pass contents). */
@@ -2488,6 +2489,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
           fflush(stderr);
         }
         entries[i].textureView = snap;
+        view_replaced[i] = true;
         owned_views.v.push_back(snap);
       }
       break;
@@ -2533,6 +2535,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
         fflush(stderr);
       }
       entries[j].textureView = dummy_storage_view(bindings[j].storage_format, bindings[j].view_dim, bindings[j].binding);
+      view_replaced[j] = true;
     }
   }
 
@@ -2616,6 +2619,26 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
    * conflict check (after alias/snapshot resolution — snapshots replace the
    * bound buffer). See pass_buffer_usage_. */
   pending_draw_buffers_.clear();
+  /* H57: sampled + storage textures (not attachments; not snapshot/dummy substitutes). */
+  for (size_t i = 0; i < entries.size(); i++) {
+    if (entries[i].textureView == nullptr || view_replaced[i]) {
+      continue;
+    }
+    WebGPUTexture *t = nullptr;
+    bool writable = false;
+    if (bindings[i].kind == WgslResourceBinding::STORAGE_TEXTURE) {
+      const ShaderInput *in = iface->uniform_get(StringRefNull(bindings[i].res_name.c_str()));
+      const int sl = in ? in->binding : -1;
+      t = (sl >= 0 && sl < WEBGPU_MAX_IMAGE) ? bound_image_[sl] : nullptr;
+      writable = bindings[i].storage_access != WGPUStorageTextureAccess_ReadOnly;
+    }
+    else if (bindings[i].kind == WgslResourceBinding::TEXTURE) {
+      t = bound_texture_for_binding(iface, bindings, bindings[i].binding);
+    }
+    if (t != nullptr && t->wgpu_texture() != nullptr) {
+      pending_draw_buffers_.emplace_back(static_cast<const void *>(t->wgpu_texture()), writable);
+    }
+  }
   for (size_t i = 0; i < entries.size(); i++) {
     if (entries[i].buffer != nullptr && bindings[i].kind == WgslResourceBinding::SSBO) {
       const bool writable = bindings[i].buffer_type == WGPUBufferBindingType_Storage;

@@ -125,6 +125,8 @@ static const char *to_string(const Type &type)
   }
 }
 
+bool webgpu_rg16_as_half(); /* webgpu_texture.cc */
+
 static const char *to_string(const TextureFormat &type)
 {
   switch (type) {
@@ -167,7 +169,7 @@ static const char *to_string(const TextureFormat &type)
     case TextureFormat::SFLOAT_16_16:
       return "rg16f";
     case TextureFormat::UNORM_16_16:
-      return "rg16";
+      return webgpu_rg16_as_half() ? "rg16f" : "rg16"; /* H57: texture is RG16Float then */
     case TextureFormat::UINT_8:
       return "r8ui";
     case TextureFormat::SINT_8:
