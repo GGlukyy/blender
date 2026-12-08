@@ -353,7 +353,10 @@ float3x3 from_up_axis(float3 up)
 float3x3 from_incident_vector(float3 up, float3 forward)
 {
   float cos_theta = dot(up, forward);
-  if (cos_theta > 0.999999f) {
+  /* WEB: also catch the anti-parallel case (transmission closures use the flipped normal, so an
+   * orthographic view along the surface normal gives cos_theta == -1). `normalize(0)` below is
+   * NaN on WebGPU and the light contribution was lost (H75). */
+  if (abs(cos_theta) > 0.999999f) {
     /* Mostly for orthographic view and surfel light eval. */
     return from_up_axis(up);
   }
