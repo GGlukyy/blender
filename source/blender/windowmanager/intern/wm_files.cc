@@ -547,10 +547,12 @@ static void wm_init_userdef(Main *bmain)
    * and the only way these editors can open on a single-window platform. */
   U.filebrowser_display_type = USER_TEMP_SPACE_DISPLAY_FULLSCREEN;
   U.preferences_display_type = USER_TEMP_SPACE_DISPLAY_FULLSCREEN;
-  /* Blend-save thumbnails render offscreen then READ BACK synchronously —
-   * blocking the browser main thread deadlocks (the async map callback can
-   * never run). Save without previews. */
-  U.file_preview_type = USER_FILE_PREVIEW_NONE;
+  /* .blend thumbnails: camera previews read back through a canvas now (H74). The web used to
+   * force USER_FILE_PREVIEW_NONE and saved preferences still carry it → back to the default
+   * (AUTO). Screenshot previews are skipped on save (see wm_file_write). */
+  if (U.file_preview_type == USER_FILE_PREVIEW_NONE) {
+    U.file_preview_type = USER_FILE_PREVIEW_AUTO;
+  }
   /* GPU (OpenSubdiv) subdivision evaluation does not run on the WebGPU
    * backend yet — subdivision-surface modifiers rendered the un-subdivided
    * base cage. Evaluate on the CPU (correct, slower). */
@@ -2303,7 +2305,12 @@ static bool wm_file_write(bContext *C,
 
       switch (file_preview_type) {
         case USER_FILE_PREVIEW_SCREENSHOT: {
+#ifndef __EMSCRIPTEN__
           ibuf_thumb = blend_file_thumb_from_screenshot(C, &thumb);
+#endif
+          /* Web: the canvas is only readable right after redrawing the window, which is unsafe
+           * while saving (#98462) → no screenshot thumbnail. Camera thumbnails work (canvas
+           * readback in ED_view3d_draw_offscreen_imbuf). */
           break;
         }
         case USER_FILE_PREVIEW_CAMERA: {
