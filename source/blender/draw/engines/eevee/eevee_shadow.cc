@@ -1394,24 +1394,45 @@ void ShadowModule::render(View &view, int2 extent)
         GPU_flush();
       }
 
-      GPU_framebuffer_bind(render_fb_);
-      const int4 &largest_viewport = multi_viewports_[SHADOW_TILEMAP_LOD];
-      if (GPU_multi_viewport_support()) {
-        GPU_framebuffer_multi_viewports_set(render_fb_,
-                                            reinterpret_cast<int (*)[4]>(multi_viewports_.data()));
-      }
-      else {
-        /* Fallback for GPU's that do not support multiViewport. Always render to the largest
-         * viewport. This spawns a lot more fragment shaders, but at least we can draw the
-         * correct shadows on these systems. See #163697. */
-        GPU_framebuffer_viewport_set(render_fb_,
-                                     largest_viewport.x,
-                                     largest_viewport.y,
-                                     largest_viewport.z,
-                                     largest_viewport.w);
-      }
+#ifdef __EMSCRIPTEN__
+      /* H58: WGSL has no texture atomics, the shadow depth min in eevee_surf_shadow is a
+       * non-atomic load/compare/store, so overlapping fragments race and a farther depth can win
+       * (soft area shadows lighter + different every render). In final renders rasterize the casters
+       * again in a new render pass: it only writes closer depths, which removes almost all races.
+       * `?env=WGPU_SHADOW_PASSES=N` overrides (1 = old behaviour). */
+      static const int web_passes_env = [] {
+        const char *e = getenv("WGPU_SHADOW_PASSES");
+        return e ? std::max(1, atoi(e)) : 0;
+      }();
+      const int web_passes = web_passes_env ? web_passes_env :
+                             (inst_.is_image_render || inst_.is_light_bake) ? 2 :
+                                                                              1;
+      for (int web_pass = 0; web_pass < web_passes; web_pass++) {
+        if (web_pass > 0) {
+          GPU_flush(); /* Ends the render pass: the next one sees the previous depth writes. */
+        }
+#endif
+        GPU_framebuffer_bind(render_fb_);
+        const int4 &largest_viewport = multi_viewports_[SHADOW_TILEMAP_LOD];
+        if (GPU_multi_viewport_support()) {
+          GPU_framebuffer_multi_viewports_set(render_fb_,
+                                              reinterpret_cast<int (*)[4]>(multi_viewports_.data()));
+        }
+        else {
+          /* Fallback for GPU's that do not support multiViewport. Always render to the largest
+           * viewport. This spawns a lot more fragment shaders, but at least we can draw the
+           * correct shadows on these systems. See #163697. */
+          GPU_framebuffer_viewport_set(render_fb_,
+                                       largest_viewport.x,
+                                       largest_viewport.y,
+                                       largest_viewport.z,
+                                       largest_viewport.w);
+        }
 
-      inst_.pipelines.shadow.render(shadow_multi_view_);
+        inst_.pipelines.shadow.render(shadow_multi_view_);
+#ifdef __EMSCRIPTEN__
+      }
+#endif
 
       if (use_flush) {
         GPU_flush();
