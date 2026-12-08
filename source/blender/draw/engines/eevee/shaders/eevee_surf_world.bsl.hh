@@ -62,7 +62,7 @@ void surf_world([[resource_table]] KernelGlobals &kg,
 
   sd.holdout = saturate(sd.holdout);
 
-  frag_out.background.rgb = colorspace::safe_color(sd.emission) * (1.0f - sd.holdout);
+  frag_out.background.rgb = colorspace::safe_color_hdr(sd.emission) * (1.0f - sd.holdout);
   frag_out.background.a = saturate(average(sd.transmittance)) * sd.holdout;
 
   if (sd.ray_type == RAY_TYPE_CAMERA) {

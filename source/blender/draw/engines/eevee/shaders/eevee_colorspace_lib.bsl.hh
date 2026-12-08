@@ -97,6 +97,16 @@ float3 safe_color(float3 c)
   c = mix(c, float3(0.0f), greaterThanEqual(u, uint3(0x7f800000u)));
   return clamp(c, float3(0.0f), float3(6.5e4f));
 }
+/* H59: NaN/Inf filtering like safe_color() but with the upstream 1e20 limit. For the world shader:
+ * probe capture renders into a RGBA32F cube-map and sun extraction needs the real sun disc
+ * radiance (the 6.5e4 clamp removed ~97% of it -> scenes lit by the Sky Texture sun too dark).
+ * The camera path is clamped to 65504 separately in eevee_surf_world. */
+float3 safe_color_hdr(float3 c)
+{
+  uint3 u = floatBitsToUint(c) & uint3(0x7fffffffu);
+  c = mix(c, float3(0.0f), greaterThanEqual(u, uint3(0x7f800000u)));
+  return clamp(c, float3(0.0f), float3(1e20f));
+}
 
 /**
  * Clamp all components to the specified maximum and avoid color shifting.
