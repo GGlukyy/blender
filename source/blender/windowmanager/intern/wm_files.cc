@@ -2081,6 +2081,13 @@ static ImBuf *blend_file_thumb_from_camera(const bContext *C,
    * as it's a thumbnail, we don't need object centers and friends to be 1:1 size. */
   U.pixelsize = 1.0f;
 
+#ifdef __EMSCRIPTEN__
+  /* iPad (main.js sets BLENDER_WEB_THUMB_SOLID): a Material Preview / Rendered thumbnail starts a
+   * second EEVEE instance while saving (~+100 MB GPU), draw it in Solid instead. */
+  if (scene->camera && v3d && getenv("BLENDER_WEB_THUMB_SOLID")) {
+    v3d = nullptr;
+  }
+#endif
   if (scene->camera) {
     ibuf = ED_view3d_draw_offscreen_imbuf_simple(depsgraph,
                                                  scene,
