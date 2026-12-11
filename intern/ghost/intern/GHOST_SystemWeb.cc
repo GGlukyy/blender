@@ -14,6 +14,7 @@
 #include "GHOST_EventButton.hh"
 #include "GHOST_EventCursor.hh"
 #include "GHOST_EventKey.hh"
+#include "GHOST_EventTrackpad.hh"
 #include <atomic>
 #include <cstdlib>
 #include <mutex>
@@ -90,6 +91,30 @@ extern "C" EMSCRIPTEN_KEEPALIVE void blender_web_pen(int active,
   g_pen_xtilt = xtilt;
   g_pen_ytilt = ytilt;
   g_pen_active = active;
+}
+
+/* T8: two-finger touch navigation (demo/src/touch.js). One synthetic mouse drag can carry either
+ * pan (Shift+MMB) or zoom (Ctrl+MMB), never both, so a pinch-while-panning had to pick one. Touch
+ * now sends pan + pinch deltas here instead; processEvents() turns them into trackpad events
+ * (Scroll -> MOUSEPAN, Magnify -> MOUSEZOOM), the same way the Mac trackpad reaches Blender, so
+ * pan and zoom are applied together in every editor (one-shot operators per event).
+ * Called on the page's main thread: only accumulate here, the Blender thread pushes the events. */
+static std::mutex g_tnav_mutex;
+static float g_tnav_x = 0.0f, g_tnav_y = 0.0f, g_tnav_dx = 0.0f, g_tnav_dy = 0.0f, g_tnav_mag = 0.0f;
+static bool g_tnav_dirty = false, g_tnav_shift = false;
+
+/* `shift`: the 3D View maps plain trackpad pan to orbit, Shift + pan to move (stock keymap). */
+extern "C" EMSCRIPTEN_KEEPALIVE void blender_web_touch_nav(
+    float x, float y, float pan_dx, float pan_dy, float magnify, int shift)
+{
+  std::lock_guard<std::mutex> lock(g_tnav_mutex);
+  g_tnav_shift = shift != 0;
+  g_tnav_x = x;
+  g_tnav_y = y;
+  g_tnav_dx += pan_dx;
+  g_tnav_dy += pan_dy;
+  g_tnav_mag += magnify;
+  g_tnav_dirty = true;
 }
 
 static GHOST_TabletData web_tablet_data()
@@ -277,8 +302,80 @@ bool GHOST_SystemWeb::processEvents(bool /*waitForEvent*/)
   if (timer_manager_) {
     has_event |= timer_manager_->fireTimers(getMilliSeconds());
   }
+  has_event |= processTouchNav();
   has_event |= (event_manager_->getNumEvents() > 0);
   return has_event;
+}
+
+/* T8: drain blender_web_touch_nav() into trackpad events (CSS px -> device px, whole units, the
+ * rest carried to the next frame). Pan first, then zoom, both at the gesture centroid. */
+bool GHOST_SystemWeb::processTouchNav()
+{
+  static float rest_dx = 0.0f, rest_dy = 0.0f, rest_mag = 0.0f;
+  float x, y, dx, dy, mag;
+  bool shift;
+  {
+    std::lock_guard<std::mutex> lock(g_tnav_mutex);
+    if (!g_tnav_dirty) {
+      return false;
+    }
+    x = g_tnav_x;
+    y = g_tnav_y;
+    dx = g_tnav_dx;
+    dy = g_tnav_dy;
+    mag = g_tnav_mag;
+    shift = g_tnav_shift;
+    g_tnav_dx = g_tnav_dy = g_tnav_mag = 0.0f;
+    g_tnav_dirty = false;
+  }
+  if (window_ == nullptr) {
+    return false;
+  }
+  const uint64_t t = getMilliSeconds();
+  static uint64_t last_t = 0;
+  if (t - last_t > 250) {
+    /* New gesture: drop the sub-unit rest of the previous one. */
+    rest_dx = rest_dy = rest_mag = 0.0f;
+  }
+  last_t = t;
+  const float dpr = float(web_dpr());
+  const int32_t px = int32_t(x * dpr), py = int32_t(y * dpr);
+  if (!g_web_pointer_locked) {
+    cursor_x_ = px;
+    cursor_y_ = py;
+  }
+  rest_dx += dx * dpr;
+  rest_dy += dy * dpr;
+  rest_mag += mag;
+  const int32_t idx = int32_t(rest_dx), idy = int32_t(rest_dy), imag = int32_t(rest_mag);
+  rest_dx -= float(idx);
+  rest_dy -= float(idy);
+  rest_mag -= float(imag);
+  bool pushed = false;
+  if (idx != 0 || idy != 0) {
+    /* A held Shift (key bar sticky Shift) stays held; otherwise press it just around the pan. */
+    const bool tap_shift = shift && !modifiers_.get(GHOST_kModifierKeyLeftShift);
+    if (tap_shift) {
+      modifiers_.set(GHOST_kModifierKeyLeftShift, true);
+      pushEvent(std::make_unique<GHOST_EventKey>(
+          t, GHOST_kEventKeyDown, window_, GHOST_kKeyLeftShift, false));
+    }
+    /* Inverted = "natural": the content follows the fingers. */
+    pushEvent(std::make_unique<GHOST_EventTrackpad>(
+        t, window_, GHOST_kTrackpadEventScroll, px, py, idx, idy, true));
+    if (tap_shift) {
+      modifiers_.set(GHOST_kModifierKeyLeftShift, false);
+      pushEvent(std::make_unique<GHOST_EventKey>(
+          t, GHOST_kEventKeyUp, window_, GHOST_kKeyLeftShift, false));
+    }
+    pushed = true;
+  }
+  if (imag != 0) {
+    pushEvent(std::make_unique<GHOST_EventTrackpad>(
+        t, window_, GHOST_kTrackpadEventMagnify, px, py, imag, 0, false));
+    pushed = true;
+  }
+  return pushed;
 }
 
 GHOST_IWindow *GHOST_SystemWeb::createWindow(const char *title,

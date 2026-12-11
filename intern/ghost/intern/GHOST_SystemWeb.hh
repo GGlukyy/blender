@@ -126,6 +126,7 @@ class GHOST_SystemWeb : public GHOST_System {
   bool handleMouse(int event_type, const struct EmscriptenMouseEvent *e);
   bool handleWheel(const struct EmscriptenWheelEvent *e);
   bool handleKey(int event_type, const struct EmscriptenKeyboardEvent *e);
+  bool processTouchNav();
   bool handleResize();
 
  protected:

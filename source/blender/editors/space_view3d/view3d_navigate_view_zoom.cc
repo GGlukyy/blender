@@ -361,6 +361,27 @@ static void viewzoom_apply_3d(ViewOpsData *vod,
   ED_region_tag_redraw(vod->region);
 }
 
+#ifdef __EMSCRIPTEN__
+/* T8 (web): every MOUSEZOOM on the web is a touch pinch (GHOST_SystemWeb has no other trackpad
+ * source), sent as 125 * ln(finger distance ratio) like the macOS trackpad magnification.
+ * Scale the view distance by exactly that ratio (the content stays under the fingers) instead of
+ * the dolly curve, whose speed depends on the cursor height in the region. */
+static void viewzoom_apply_touch_web(ViewOpsData *vod, const int magnify)
+{
+  const Bounds<float> dist_range = ED_view3d_dist_soft_range_get(vod->v3d, false);
+  float zfac = expf(-float(magnify) / 125.0f);
+  const bool zoom_to_pos = (vod->viewops_flag & VIEWOPS_FLAG_ZOOM_TO_MOUSE) != 0;
+  CLAMP(zfac, dist_range.min / vod->rv3d->dist, dist_range.max / vod->rv3d->dist);
+  view_zoom_to_window_xy_3d(vod->region, zfac, zoom_to_pos ? vod->prev.event_xy : nullptr);
+  CLAMP(vod->rv3d->dist, dist_range.min, dist_range.max);
+  if (RV3D_LOCK_FLAGS(vod->rv3d) & RV3D_BOXVIEW) {
+    view3d_boxview_sync(vod->area, vod->region);
+  }
+  ED_view3d_camera_lock_sync(vod->depsgraph, vod->v3d, vod->rv3d);
+  ED_region_tag_redraw(vod->region);
+}
+#endif
+
 static void viewzoom_apply(ViewOpsData *vod,
                            const int xy[2],
                            const eViewZoom_Style viewzoom,
@@ -527,6 +548,13 @@ static wmOperatorStatus viewzoom_invoke_impl(bContext *C,
   }
 
   eV3D_OpEvent event_code = ELEM(event->type, MOUSEZOOM, MOUSEPAN) ? VIEW_CONFIRM : VIEW_PASS;
+#ifdef __EMSCRIPTEN__
+  if (event->type == MOUSEZOOM && vod->rv3d->persp != RV3D_CAMOB) {
+    viewzoom_apply_touch_web(vod, event->prev_xy[0] - event->xy[0]);
+    ED_view3d_camera_lock_autokey(vod->v3d, vod->rv3d, C, false, true);
+    return OPERATOR_FINISHED;
+  }
+#endif
   if (event_code == VIEW_CONFIRM) {
     if (U.uiflag & USER_ZOOM_HORIZ) {
       vod->init.event_xy[0] = vod->prev.event_xy[0] = xy[0];

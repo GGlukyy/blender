@@ -1198,6 +1198,12 @@ static wmOperatorStatus view_zoomdrag_invoke(bContext *C, wmOperator *op, const 
     }
     else { /* MOUSEZOOM */
       facx = facy = zoomfac * WM_event_absolute_delta_x(event);
+#ifdef __EMSCRIPTEN__
+      /* T8 (web): MOUSEZOOM is a touch pinch, 125 * ln(finger distance ratio) (see
+       * GHOST_SystemWeb): scale the view by exactly that ratio (`cur` shrinks by 2 * fac). */
+      facx = facy = 0.5f * (1.0f - expf(-float(event->prev_xy[0] - event->xy[0]) / 125.0f)) *
+                    UI_SCALE_FAC;
+#endif
     }
 
     /* Only respect user setting zoom axis if the view does not have any zoom restrictions
