@@ -1907,6 +1907,19 @@ static void wm_web_publish_viewports(wmWindow *win)
       n++;
     }
   }
+  /* Popup menus / popovers (window-level temporary regions) over a viewport are UI too: two
+   * fingers must scroll a long menu without the 3D View's tapped Shift (menus ignore a pan with a
+   * modifier), one finger drags in it instead of orbiting. */
+  for (const ARegion &region : screen->regionbase) {
+    if (nh >= 8 || BLI_rcti_is_empty(&region.winrct)) {
+      continue;
+    }
+    holes[4 * nh + 0] = region.winrct.xmin;
+    holes[4 * nh + 1] = height - region.winrct.ymax;
+    holes[4 * nh + 2] = region.winrct.xmax;
+    holes[4 * nh + 3] = height - region.winrct.ymin;
+    nh++;
+  }
   for (int i = 0; i < 4 * n; i++) {
     g_web_viewport_rects[1 + i] = rects[i];
   }
