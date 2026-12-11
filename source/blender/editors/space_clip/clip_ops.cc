@@ -628,6 +628,13 @@ static wmOperatorStatus view_zoom_invoke(bContext *C, wmOperator *op, const wmEv
     }
 
     factor = 1.0f + delta / 300.0f;
+#ifdef __EMSCRIPTEN__
+    if (event->type == MOUSEZOOM) {
+      /* T8 (web): touch pinch, 125 * ln(finger distance ratio) (see GHOST_SystemWeb): zoom by
+       * exactly that ratio. */
+      factor = expf(float(event->prev_xy[0] - event->xy[0]) / 125.0f);
+    }
+#endif
     RNA_float_set(op->ptr, "factor", factor);
 
     sclip_zoom_set_factor_exec(C, event, factor);
