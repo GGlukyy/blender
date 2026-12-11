@@ -368,9 +368,22 @@ static void viewzoom_apply_3d(ViewOpsData *vod,
  * the dolly curve, whose speed depends on the cursor height in the region. */
 static void viewzoom_apply_touch_web(ViewOpsData *vod, const int magnify)
 {
-  const Bounds<float> dist_range = ED_view3d_dist_soft_range_get(vod->v3d, false);
   float zfac = expf(-float(magnify) / 125.0f);
   const bool zoom_to_pos = (vod->viewops_flag & VIEWOPS_FLAG_ZOOM_TO_MOUSE) != 0;
+  if ((vod->rv3d->persp == RV3D_CAMOB) &&
+      (vod->rv3d->is_persp && ED_view3d_camera_lock_check(vod->v3d, vod->rv3d)) == 0)
+  {
+    /* Camera view: scale the camera frame by the finger ratio. */
+    view_zoom_to_window_xy_camera(vod->scene,
+                                  vod->depsgraph,
+                                  vod->v3d,
+                                  vod->region,
+                                  zfac,
+                                  zoom_to_pos ? vod->prev.event_xy : nullptr);
+    ED_region_tag_redraw(vod->region);
+    return;
+  }
+  const Bounds<float> dist_range = ED_view3d_dist_soft_range_get(vod->v3d, false);
   CLAMP(zfac, dist_range.min / vod->rv3d->dist, dist_range.max / vod->rv3d->dist);
   view_zoom_to_window_xy_3d(vod->region, zfac, zoom_to_pos ? vod->prev.event_xy : nullptr);
   CLAMP(vod->rv3d->dist, dist_range.min, dist_range.max);
@@ -549,7 +562,7 @@ static wmOperatorStatus viewzoom_invoke_impl(bContext *C,
 
   eV3D_OpEvent event_code = ELEM(event->type, MOUSEZOOM, MOUSEPAN) ? VIEW_CONFIRM : VIEW_PASS;
 #ifdef __EMSCRIPTEN__
-  if (event->type == MOUSEZOOM && vod->rv3d->persp != RV3D_CAMOB) {
+  if (event->type == MOUSEZOOM) {
     viewzoom_apply_touch_web(vod, event->prev_xy[0] - event->xy[0]);
     ED_view3d_camera_lock_autokey(vod->v3d, vod->rv3d, C, false, true);
     return OPERATOR_FINISHED;
