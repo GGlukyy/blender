@@ -1794,6 +1794,9 @@ class PreviewLoadJob {
    */
   Map<std::pair<std::string, eIconSizes>, std::unique_ptr<RequestedPreview>> requested_previews_;
   std::mutex requested_previews_mutex_;
+  /** Set by #load_jobless(): all requests are queued before #run_fn() runs, so don't wait for
+   * more on an empty queue (the web build loads every preview this way, one call per preview). */
+  bool jobless_ = false;
 
  public:
   PreviewLoadJob();
@@ -1860,6 +1863,7 @@ PreviewLoadJob &PreviewLoadJob::ensure_job(wmWindowManager *wm, wmWindow *win)
 void PreviewLoadJob::load_jobless(PreviewImage *preview, const eIconSizes icon_size)
 {
   PreviewLoadJob job_data{};
+  job_data.jobless_ = true;
 
   job_data.push_load_request(preview, icon_size);
 
@@ -2049,7 +2053,7 @@ void PreviewLoadJob::run_fn(void *customdata, wmJobWorkerStatus *worker_status)
    * state. This way previews that are done downloading don't need to be re-requested to actually
    * show up. */
   while (has_work && !worker_status->stop) {
-    RequestedPreview *request = job_data->todo_queue_pop(100);
+    RequestedPreview *request = job_data->todo_queue_pop(job_data->jobless_ ? 0 : 100);
 
     if (worker_status->stop) {
       break;

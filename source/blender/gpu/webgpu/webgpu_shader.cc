@@ -755,6 +755,10 @@ static bool glsl_to_wgsl(const std::string &glsl_in,
                          const char *name,
                          std::string &r_wgsl)
 {
+  /* H78: a 600 KB EEVEE material stage takes ~5 s on PC (more on iPad), the UI looked dead. */
+  if (glsl_in.size() > 150000) {
+    wgpu_note_long_compile();
+  }
   std::string glsl = strip_unsigned_suffix_in_pp_conditions(glsl_in);
   {
     /* The 5.3 shader_tool already expands NAN_FLT to a literal bit-cast, which Tint refuses to constant-fold

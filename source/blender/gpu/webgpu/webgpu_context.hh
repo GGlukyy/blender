@@ -31,6 +31,9 @@
 
 /* Tells the page that a (possibly long) shader/pipeline compile starts (rate limited). */
 void wgpu_note_compile();
+/* A single compile that alone takes seconds starts now (live GLSL->WGSL translation of a big
+ * EEVEE shader missing in the seed): the page shows the message right away. */
+void wgpu_note_long_compile();
 
 /* Deferred GPU buffer destruction (sprint "iPad vydrží" M2). emdawnwebgpu's wgpuBufferRelease only
  * drops the JS handle; the GPUBuffer memory is freed when the JS GC gets to it, which Safari does far

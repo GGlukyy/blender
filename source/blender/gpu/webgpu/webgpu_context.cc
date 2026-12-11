@@ -61,11 +61,11 @@ EM_JS(void, wgpu_perf_post, (int frame, double dt_avg_ms, double dt_max_ms, int 
 });
 /* "Compiling shaders…" overlay (demo/src/main.js): the render pthread blocks for seconds while the
  * browser compiles big pipelines; the main thread stays free and shows a message. */
-EM_JS(void, wgpu_compile_post_js, (), {
+EM_JS(void, wgpu_compile_post_js, (int kind), {
   if (!globalThis.__compile_bc) {
     globalThis.__compile_bc = new BroadcastChannel("blender-compile");
   }
-  globalThis.__compile_bc.postMessage(1);
+  globalThis.__compile_bc.postMessage(kind);
 });
 void wgpu_note_compile()
 {
@@ -73,11 +73,16 @@ void wgpu_note_compile()
   const double now = emscripten_get_now();
   if (now - last > 150.0) {
     last = now;
-    wgpu_compile_post_js();
+    wgpu_compile_post_js(1);
   }
+}
+void wgpu_note_long_compile()
+{
+  wgpu_compile_post_js(2);
 }
 #else
 void wgpu_note_compile() {}
+void wgpu_note_long_compile() {}
 #endif
 
 namespace blender::gpu {
