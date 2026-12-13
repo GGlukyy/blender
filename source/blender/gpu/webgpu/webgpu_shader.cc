@@ -439,17 +439,25 @@ static std::string webgpu_glsl_patch(const char *stage_define)
   /* Tint's SPIR-V reader does not implement OpIsNan/OpIsInf — replace isnan/isinf
    * with manual expressions so glslang never emits those instructions. Use
    * type-overloaded helper functions (not a bare macro) so that VECTOR arguments
-   * yield a bvec — a scalar `!(v==v)` would collapse to a single bool and break
-   * `any(isnan(vec2))` (the EEVEE velocity/film shaders). `not(equal(v,v))`
-   * yields true per-NaN-component via OpFOrdEqual (false for NaN) + negate. */
-  ss << "bool gpu_isnan(float x) { return !(x == x); }\n";
-  ss << "bvec2 gpu_isnan(vec2 v) { return not(equal(v, v)); }\n";
-  ss << "bvec3 gpu_isnan(vec3 v) { return not(equal(v, v)); }\n";
-  ss << "bvec4 gpu_isnan(vec4 v) { return not(equal(v, v)); }\n";
-  ss << "bool gpu_isinf(float x) { return abs(x) > 3.402823466e38; }\n";
-  ss << "bvec2 gpu_isinf(vec2 v) { return greaterThan(abs(v), vec2(3.402823466e38)); }\n";
-  ss << "bvec3 gpu_isinf(vec3 v) { return greaterThan(abs(v), vec3(3.402823466e38)); }\n";
-  ss << "bvec4 gpu_isinf(vec4 v) { return greaterThan(abs(v), vec4(3.402823466e38)); }\n";
+   * yield a bvec (`any(isnan(vec2))` in the EEVEE velocity/film shaders).
+   * H82: test the bits, not the float. WGSL lets implementations assume no NaN/inf
+   * ("fast math"; WebKit/Metal does), so `!(x == x)` and `abs(x) > FLT_MAX` may fold to
+   * false: on iPad the film's NaN filter was dead and one NaN sample kept its pixel
+   * dark through every TAA sample. Integer compares cannot be folded that way. */
+  ss << "bool gpu_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }\n";
+  ss << "bvec2 gpu_isnan(vec2 v) { return greaterThan(floatBitsToUint(v) & uvec2(0x7FFFFFFFu), "
+        "uvec2(0x7F800000u)); }\n";
+  ss << "bvec3 gpu_isnan(vec3 v) { return greaterThan(floatBitsToUint(v) & uvec3(0x7FFFFFFFu), "
+        "uvec3(0x7F800000u)); }\n";
+  ss << "bvec4 gpu_isnan(vec4 v) { return greaterThan(floatBitsToUint(v) & uvec4(0x7FFFFFFFu), "
+        "uvec4(0x7F800000u)); }\n";
+  ss << "bool gpu_isinf(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) == 0x7F800000u; }\n";
+  ss << "bvec2 gpu_isinf(vec2 v) { return equal(floatBitsToUint(v) & uvec2(0x7FFFFFFFu), "
+        "uvec2(0x7F800000u)); }\n";
+  ss << "bvec3 gpu_isinf(vec3 v) { return equal(floatBitsToUint(v) & uvec3(0x7FFFFFFFu), "
+        "uvec3(0x7F800000u)); }\n";
+  ss << "bvec4 gpu_isinf(vec4 v) { return equal(floatBitsToUint(v) & uvec4(0x7FFFFFFFu), "
+        "uvec4(0x7F800000u)); }\n";
   ss << "#define isnan(x) gpu_isnan(x)\n";
   ss << "#define isinf(x) gpu_isinf(x)\n";
   /* WebGPU points are always 1px: WGSL has no PointSize output (Tint rejects
