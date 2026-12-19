@@ -24,6 +24,7 @@
 #include "MEM_guardedalloc.h"
 
 #include "BLI_listbase.hh"
+#include "BLI_string.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
@@ -1848,8 +1849,48 @@ extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_gizmo_hot()
   return g_web_gizmo_hot;
 }
 
+/* G4: 1 while an editing modal operator runs in the window (transform, bevel, inset, knife, loop
+ * cut, ...), 2 for a modal gesture (box/circle/lasso select), however it was started (menu,
+ * hardware keyboard, key bar, tool). touch.js then sends one finger to the operator instead of
+ * orbiting. Navigation operators (view rotate/pan, no undo/register flag) and file browsers don't
+ * count. g_web_modal_op_name = its idname (tests/debug). */
+static int g_web_modal_op = 0;
+static char g_web_modal_op_name[64] = {0};
+extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_modal_running()
+{
+  return g_web_modal_op;
+}
+extern "C" EMSCRIPTEN_KEEPALIVE const char *blender_web_modal_op_name()
+{
+  return g_web_modal_op_name;
+}
+
+static void wm_web_publish_modal(wmWindow *win)
+{
+  int modal = 0;
+  const char *name = "";
+  for (wmEventHandler &handler : win->runtime->modalhandlers) {
+    if (handler.type != WM_HANDLER_TYPE_OP) {
+      continue;
+    }
+    const wmEventHandler_Op &handler_op = reinterpret_cast<const wmEventHandler_Op &>(handler);
+    const wmOperator *op = handler_op.op;
+    if (op == nullptr || handler_op.is_fileselect ||
+        !(op->type->flag & (OPTYPE_REGISTER | OPTYPE_UNDO)))
+    {
+      continue;
+    }
+    modal = win->runtime->gesture.first_ ? 2 : 1;
+    name = op->type->idname;
+    break;
+  }
+  BLI_strncpy(g_web_modal_op_name, name, sizeof(g_web_modal_op_name));
+  g_web_modal_op = modal;
+}
+
 static void wm_web_publish_viewports(wmWindow *win)
 {
+  wm_web_publish_modal(win);
   bScreen *screen = WM_window_get_active_screen(win);
   if (screen == nullptr) {
     return;
