@@ -96,14 +96,44 @@ struct WebOccl {
     {
       return true;
     }
-    const float3 co_world = math::transform_point(trees[tree_i].obmat, co_obj);
+    /* Nudge the start a hair into the element's own faces (towards their centres): an element
+     * exactly behind another one (box seen along an axis, typical in ortho views) would be tested
+     * with a ray through the occluder's corner/edge, which the triangle test misses (G6). */
+    float3 co = co_obj;
+    float3 inward(0.0f);
+    int faces_num = 0;
+    BMIter iter;
+    BMFace *f;
+    if (vert) {
+      BM_ITER_ELEM (f, &iter, const_cast<BMVert *>(vert), BM_FACES_OF_VERT) {
+        float c[3];
+        BM_face_calc_center_median(f, c);
+        inward += float3(c);
+        faces_num++;
+      }
+    }
+    else if (edge) {
+      BM_ITER_ELEM (f, &iter, const_cast<BMEdge *>(edge), BM_FACES_OF_EDGE) {
+        float c[3];
+        BM_face_calc_center_median(f, c);
+        inward += float3(c);
+        faces_num++;
+      }
+    }
+    if (faces_num) {
+      co += (inward / float(faces_num) - co_obj) * 1e-3f;
+    }
+    const float3 co_world = math::transform_point(trees[tree_i].obmat, co);
     const float3 to_eye = float3(start) - co_world;
     const float len = math::length(to_eye);
     if (len < 1e-9f) {
       return true;
     }
-    /* Start a little off the surface so the element's own neighbourhood is not re-hit. */
-    const float3 origin_world = co_world + to_eye * 1e-4f;
+    /* Start a little off the surface so the element's own neighbourhood is not re-hit. Scaled by
+     * the position, not by the distance to the clip start: that is hundreds of units in ortho views
+     * and pushed the start 5-10 cm out, past the front of thin parts (G6). */
+    const float3 origin_world = co_world +
+                                to_eye * (1e-5f * (1.0f + math::length(co_world)) / len);
     const float3 eye_world = float3(start);
 
     for (const int i : trees.index_range()) {
