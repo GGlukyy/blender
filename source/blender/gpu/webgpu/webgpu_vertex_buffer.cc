@@ -117,6 +117,13 @@ void WebGPUVertexBuffer::upload_data()
     cow_if_pass_open(ctx);
     wgpu_counted_write(ctx->queue(), buffer_, 0, data_, (used + 3) & ~size_t(3));
   }
+  /* G3: like GL/VK/Metal, the data is on the GPU now. DIRTY was never cleared, so wgpu_buffer() re-uploaded
+   * every VBO on every draw (1M-tri mesh: ~140 MB per frame in Object Mode, ~250 MB in Edit Mode, each a
+   * COW buffer inside a pass). No context yet: stay DIRTY so the first draw uploads. */
+  if (buffer_ && ctx && ctx->queue()) {
+    flag &= ~GPU_VERTBUF_DATA_DIRTY;
+    flag |= GPU_VERTBUF_DATA_UPLOADED;
+  }
 }
 
 void WebGPUVertexBuffer::update_sub(uint start, uint len, const void *data)
