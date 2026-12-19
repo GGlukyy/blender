@@ -33,6 +33,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <string>
 
 #include "BLI_set.hh"
 #include "BLI_string_ref.hh"
@@ -589,11 +591,51 @@ static void write_sdna_blob(FILE *file,
   /* `raw_data` plus parsed structs. */
   const int num_structs = 1 + int(parsed_structs.size());
 
+  /* H84 (wasm32): the compiler pads where the hand-padded 32/64 bit layouts don't (a struct
+   * holding `uint64_t` at offset 4 mod 8 behind 4-byte pointers, e.g. `Scene.customdata_mask`).
+   * Desktop Blender requires each SDNA struct size to equal the packed sum of its members and
+   * reads members at packed offsets, so describe that padding as explicit `char _pad_wasm<n>[len]`
+   * members (before the member, or at the tail). No-op on LP64, where no implicit padding exists.
+   * Only the SDNA blob changes: the C structs and dna_verify offsets stay as they are. */
+  struct SDNAMember {
+    short type_index;
+    StringRefNull name;
+  };
+  std::deque<std::string> pad_names;
+  Vector<Vector<SDNAMember>> struct_members;
+  const short char_type_index = short(table.lookup_index("char"));
+  for (const dna::ParsedStruct &ps : parsed_structs) {
+    struct_members.append_as();
+    Vector<SDNAMember> &members = struct_members.last();
+    int offset = 0;
+    int max_align = 1;
+    auto add_pad = [&](const int len) {
+      pad_names.push_back("_pad_wasm" + std::to_string(pad_names.size()) + "[" +
+                          std::to_string(len) + "]");
+      members.append({char_type_index, pad_names.back()});
+    };
+    for (const dna::ParsedMember &pm : ps.members) {
+      const TypeInfo &member_type = table.lookup(pm.type_name);
+      const int align = member_align_native(member_type, pm);
+      const int aligned = align_up_native(offset, align);
+      if (aligned != offset) {
+        add_pad(aligned - offset);
+      }
+      members.append({short(table.lookup_index(pm.type_name)), pm.member_name});
+      offset = aligned + member_size_native(member_type, pm);
+      max_align = std::max(max_align, align);
+    }
+    const int tail = align_up_native(offset, max_align) - offset;
+    if (tail) {
+      add_pad(tail);
+    }
+  }
+
   /* Deduplicated member names in source order. */
   VectorSet<StringRefNull> member_names;
-  for (const dna::ParsedStruct &ps : parsed_structs) {
-    for (const dna::ParsedMember &pm : ps.members) {
-      member_names.add(pm.member_name);
+  for (const Vector<SDNAMember> &members : struct_members) {
+    for (const SDNAMember &member : members) {
+      member_names.add(member.name);
     }
   }
 
@@ -689,12 +731,13 @@ static void write_sdna_blob(FILE *file,
   const short raw_data_header[2] = {short(table.lookup_index("raw_data")), 0};
   dna_write(file, raw_data_header, 4);
 
-  for (const dna::ParsedStruct &ps : parsed_structs) {
-    const short header[2] = {short(table.lookup_index(ps.type_name)), short(ps.members.size())};
+  for (const int64_t i : parsed_structs.index_range()) {
+    const Vector<SDNAMember> &members = struct_members[i];
+    const short header[2] = {short(table.lookup_index(parsed_structs[i].type_name)),
+                             short(members.size())};
     dna_write(file, header, 4);
-    for (const dna::ParsedMember &pm : ps.members) {
-      const short pair[2] = {short(table.lookup_index(pm.type_name)),
-                             short(member_names.index_of_as(pm.member_name))};
+    for (const SDNAMember &member : members) {
+      const short pair[2] = {member.type_index, short(member_names.index_of_as(member.name))};
       dna_write(file, pair, 4);
     }
   }
