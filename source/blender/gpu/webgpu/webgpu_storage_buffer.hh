@@ -36,6 +36,7 @@ class WebGPUStorageBuf : public StorageBuf {
   size_t alloc_size_ = 0;
   /* CPU shadow updated while no GPU context was active; upload on next bind. */
   bool dirty_ = false;
+  bool cpu_written_ = false; /* G3: update() ran at least once (else the shadow is only zeros/clears) */
 
   /** Ensure the CPU shadow (data_) exists; create GPU buffer if a device is up. */
   void ensure_buffer();

@@ -42,6 +42,12 @@ WebGPUStorageBuf::~WebGPUStorageBuf()
     wgpu_buffer_free(read_staging_);
     read_staging_ = nullptr;
   }
+  if (data_) {
+    g_shadow_ssbo -= (long long)alloc_size_;
+    if (!cpu_written_) {
+      g_shadow_ssbo_gpuonly -= (long long)alloc_size_;
+    }
+  }
   MEM_SAFE_DELETE_VOID(data_);
 }
 
@@ -49,6 +55,8 @@ void WebGPUStorageBuf::ensure_buffer()
 {
   if (data_ == nullptr) {
     data_ = MEM_new_zeroed(alloc_size_, "WebGPUStorageBuf");
+    g_shadow_ssbo += (long long)alloc_size_;
+    g_shadow_ssbo_gpuonly += (long long)alloc_size_;
   }
   if (buffer_ != nullptr) {
     return;
@@ -106,6 +114,10 @@ void WebGPUStorageBuf::update(const void *data)
      * GPU-written (compute) after our upload, so the CPU shadow matching the
      * new data does NOT mean the GPU copy does. */
     memcpy(data_, data, size_in_bytes_);
+    if (!cpu_written_) {
+      cpu_written_ = true;
+      g_shadow_ssbo_gpuonly -= (long long)alloc_size_;
+    }
   }
   WebGPUContext *ctx = webgpu_context_get();
   if (buffer_ && ctx && ctx->queue()) {

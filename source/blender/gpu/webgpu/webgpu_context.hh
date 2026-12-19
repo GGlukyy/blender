@@ -50,6 +50,8 @@ void wgpu_scrub_buffer_all_contexts(WGPUBuffer buf);
 
 /* Perf counters for buffer uploads (all queue writes go through wgpu_counted_write). */
 inline long long g_stat_writes = 0, g_stat_write_bytes = 0, g_stat_write_big = 0;
+/* G3 step 0: live CPU shadow bytes per buffer kind (WGPU_SHADOW line). ssbo_gpuonly = SSBO shadows the CPU never wrote. */
+inline long long g_shadow_vbo = 0, g_shadow_ibo = 0, g_shadow_ssbo = 0, g_shadow_ssbo_gpuonly = 0;
 inline void wgpu_counted_write(WGPUQueue q, WGPUBuffer b, uint64_t off, const void *d, size_t n)
 {
   g_stat_writes++;

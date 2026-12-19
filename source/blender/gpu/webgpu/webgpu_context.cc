@@ -1912,6 +1912,15 @@ void WebGPUContext::present_backbuffer(int w, int h)
       extern void webgpu_stat_flush_dump();
       webgpu_stat_flush_dump();
     }
+    {
+      static double s_shadow_ms = 0.0;
+      if (now_ms - s_shadow_ms > 2000.0) {
+        s_shadow_ms = now_ms;
+        fprintf(stderr, "WGPU_SHADOW vbo=%.1fMB ibo=%.1fMB ssbo=%.1fMB ssbo_gpuonly=%.1fMB\n",
+                g_shadow_vbo / 1048576.0, g_shadow_ibo / 1048576.0, g_shadow_ssbo / 1048576.0,
+                g_shadow_ssbo_gpuonly / 1048576.0);
+      }
+    }
 #ifdef __EMSCRIPTEN__
     /* First frame with actual draw work (bind groups created) = first non-black
      * frame; the startup clear has none. Signal the demo splash to reveal. */

@@ -13,6 +13,13 @@
 
 namespace blender::gpu {
 
+void WebGPUVertexBuffer::shadow_account()
+{
+  const size_t n = data_ ? this->size_alloc_get() : 0;
+  g_shadow_vbo += (long long)n - (long long)shadow_counted_;
+  shadow_counted_ = n;
+}
+
 WebGPUVertexBuffer::~WebGPUVertexBuffer()
 {
   if (WebGPUContext *ctx = static_cast<WebGPUContext *>(Context::get())) {
@@ -22,6 +29,7 @@ WebGPUVertexBuffer::~WebGPUVertexBuffer()
     wgpu_buffer_free(buffer_);
   }
   MEM_SAFE_DELETE(data_);
+  shadow_account();
 }
 
 void WebGPUVertexBuffer::acquire_data()
@@ -31,6 +39,7 @@ void WebGPUVertexBuffer::acquire_data()
   }
   MEM_SAFE_DELETE(data_);
   data_ = MEM_new_array_uninitialized<uchar>(this->size_alloc_get(), __func__);
+  shadow_account();
 }
 
 void WebGPUVertexBuffer::resize_data()
@@ -40,6 +49,7 @@ void WebGPUVertexBuffer::resize_data()
   }
   data_ = static_cast<uchar *>(
       MEM_realloc_uninitialized(data_, sizeof(uchar) * this->size_alloc_get()));
+  shadow_account();
 }
 
 void WebGPUVertexBuffer::release_data()
@@ -54,6 +64,7 @@ void WebGPUVertexBuffer::release_data()
     buffer_size_ = 0;
   }
   MEM_SAFE_DELETE(data_);
+  shadow_account();
 }
 
 void WebGPUVertexBuffer::ensure_buffer()
@@ -133,6 +144,7 @@ void WebGPUVertexBuffer::update_sub(uint start, uint len, const void *data)
     /* 5.3 fills DEVICE_ONLY vertex buffers with one full update_sub. Keep a CPU shadow of those: the
      * point-sprite expansion (edit-mode vertex dots) de-indexes on the CPU and needs it. */
     data_ = MEM_new_array_uninitialized<uchar>(this->size_alloc_get(), __func__);
+    shadow_account();
   }
   if (data_) {
     memcpy(data_ + start, data, len);

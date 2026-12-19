@@ -15,6 +15,7 @@ namespace blender::gpu {
 
 WebGPUIndexBuf::~WebGPUIndexBuf()
 {
+  g_shadow_ibo -= (long long)shadow_counted_;
   if (WebGPUContext *ctx = static_cast<WebGPUContext *>(Context::get())) {
     wgpu_scrub_buffer_all_contexts(buffer_);
   }
@@ -70,6 +71,21 @@ void WebGPUIndexBuf::upload_data()
     ctx->flush_if_pass_open("ibo");
     wgpu_counted_write(ctx->queue(), buffer_, 0, data_, (this->size_get() + 3) & ~size_t(3));
     uploaded_ = true;
+    g_shadow_ibo += (long long)this->size_get() - (long long)shadow_counted_;
+    shadow_counted_ = this->size_get();
+  }
+}
+
+void WebGPUIndexBuf::drop_shadow()
+{
+  if (is_subrange_) {
+    static_cast<WebGPUIndexBuf *>(src_)->drop_shadow();
+    return;
+  }
+  if (uploaded_ && buffer_ && data_) {
+    MEM_SAFE_DELETE_VOID(data_);
+    g_shadow_ibo -= (long long)shadow_counted_;
+    shadow_counted_ = 0;
   }
 }
 

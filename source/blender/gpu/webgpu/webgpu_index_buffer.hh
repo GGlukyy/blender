@@ -21,6 +21,7 @@ class WebGPUIndexBuf : public IndexBuf {
  private:
   WGPUBuffer buffer_ = nullptr;
   bool uploaded_ = false;
+  size_t shadow_counted_ = 0; /* G3: bytes of data_ in g_shadow_ibo */
   size_t buffer_size_ = 0;
   uint64_t gen_ = 0;
 
@@ -53,6 +54,10 @@ class WebGPUIndexBuf : public IndexBuf {
   {
     return gen_;
   }
+  /* G3 step 3: free the CPU copy once the GPU has the indices (GL frees it at upload too). Only point draws
+   * de-index on the CPU (webgpu_batch.cc point expansion) and no IBO is drawn both as points and as
+   * lines/triangles, so callers drop it at the first non-point draw. */
+  void drop_shadow();
 
   WGPUBuffer wgpu_buffer()
   {

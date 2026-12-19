@@ -1263,6 +1263,9 @@ void WebGPUBatch::record_draw(int vertex_first,
   if (elem_() != nullptr) {
     /* Fetch (and lazily upload) the index buffer before the pass opens too. */
     ibuf = static_cast<WebGPUIndexBuf *>(elem_())->wgpu_buffer();
+    if (prim_type != GPU_PRIM_POINTS && ibuf != nullptr) {
+      static_cast<WebGPUIndexBuf *>(elem_())->drop_shadow(); /* G3 step 3 */
+    }
   }
 
   /* DEBUG BISECT: dump the cube's index buffer bytes (mapped from JS). */

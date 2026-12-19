@@ -28,6 +28,8 @@ class WebGPUVertexBuffer : public VertBuf {
  private:
   WGPUBuffer buffer_ = nullptr;
   size_t buffer_size_ = 0;
+  size_t shadow_counted_ = 0; /* G3: bytes of data_ in g_shadow_vbo */
+  void shadow_account();
   uint64_t gen_ = 0;
 
  public:
