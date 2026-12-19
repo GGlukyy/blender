@@ -1715,7 +1715,12 @@ void WebGPUContext::present_backbuffer(int w, int h)
 {
   wgpu_hb_phase(WGPU_PH_PRESENT);
   g_wgpu_hb[1].fetch_add(1, std::memory_order_relaxed);
-  g_wgpu_hb[4].store(uint32_t(mallinfo().uordblks), std::memory_order_relaxed);
+  /* G7: dlmalloc's mallinfo() walks every heap chunk; the heartbeat only needs it a few times a second. */
+  static double s_hb_mallinfo_ms = -1e9;
+  if (emscripten_get_now() - s_hb_mallinfo_ms > 500.0) {
+    s_hb_mallinfo_ms = emscripten_get_now();
+    g_wgpu_hb[4].store(uint32_t(mallinfo().uordblks), std::memory_order_relaxed);
+  }
   if (device_ == nullptr) {
     return;
   }
@@ -1879,7 +1884,7 @@ void WebGPUContext::present_backbuffer(int w, int h)
         wgpu_perf_post(s_frame, s_acc_ms / s_acc_n, s_max_ms, g_stat_submits, g_stat_passes,
                        g_stat_bindgroups, g_stat_tex_count, int(g_stat_tex_bytes / (1024 * 1024)),
                        s_acc_api / s_acc_n, g_stat_imm_buffers, int(g_stat_imm_bytes / 1024),
-                       double(mallinfo().uordblks + mallinfo().hblkhd) / 1048576.0);
+                       [] { const struct mallinfo mi = mallinfo(); return double(mi.uordblks + mi.hblkhd) / 1048576.0; }());
         s_acc_ms = s_max_ms = s_acc_api = 0.0;
         s_acc_n = 0;
       }
