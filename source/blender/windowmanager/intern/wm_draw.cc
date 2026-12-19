@@ -1888,9 +1888,46 @@ static void wm_web_publish_modal(wmWindow *win)
   g_web_modal_op = modal;
 }
 
+/* G5: 1 while the cursor (last event) is in a region that takes typed text without a UI text field: the
+ * Text Editor (with a text), the Python Console, or a 3D View while a Text object is in Edit Mode.
+ * touch.js raises the iPad soft keyboard after a tap there too (blender_web_text_editing only covers
+ * UI fields). */
+static int g_web_text_area = 0;
+extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_text_area()
+{
+  return g_web_text_area;
+}
+
+static void wm_web_publish_text_area(wmWindow *win)
+{
+  int text = 0;
+  bScreen *screen = WM_window_get_active_screen(win);
+  const wmEvent *es = win->runtime->eventstate;
+  ScrArea *area = (screen && es) ?
+                      BKE_screen_find_area_xy(screen, SPACE_TYPE_ANY, es->xy) :
+                      nullptr;
+  if (area && BKE_area_find_region_xy(area, RGN_TYPE_WINDOW, es->xy)) {
+    if (area->spacetype == SPACE_TEXT) {
+      const SpaceText *st = area->spacedata.first_as<SpaceText>();
+      text = (st && st->text) ? 1 : 0;
+    }
+    else if (area->spacetype == SPACE_CONSOLE) {
+      text = 1;
+    }
+    else if (area->spacetype == SPACE_VIEW3D) {
+      /* basact directly (no sync from here; a stale value only mis-guesses the keyboard). */
+      const ViewLayer *view_layer = WM_window_get_active_view_layer(win);
+      const Object *ob = (view_layer && view_layer->basact) ? view_layer->basact->object : nullptr;
+      text = (ob && ob->type == OB_FONT && (ob->mode & OB_MODE_EDIT)) ? 1 : 0;
+    }
+  }
+  g_web_text_area = text;
+}
+
 static void wm_web_publish_viewports(wmWindow *win)
 {
   wm_web_publish_modal(win);
+  wm_web_publish_text_area(win);
   bScreen *screen = WM_window_get_active_screen(win);
   if (screen == nullptr) {
     return;
