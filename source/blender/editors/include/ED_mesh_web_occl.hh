@@ -101,6 +101,7 @@ struct WebOccl {
      * with a ray through the occluder's corner/edge, which the triangle test misses (G6). */
     float3 co = co_obj;
     float3 inward(0.0f);
+    float spread = 0.0f; /* mean distance to the face centres (local size) */
     int faces_num = 0;
     BMIter iter;
     BMFace *f;
@@ -109,6 +110,7 @@ struct WebOccl {
         float c[3];
         BM_face_calc_center_median(f, c);
         inward += float3(c);
+        spread += math::distance(float3(c), co_obj);
         faces_num++;
       }
     }
@@ -117,11 +119,26 @@ struct WebOccl {
         float c[3];
         BM_face_calc_center_median(f, c);
         inward += float3(c);
+        spread += math::distance(float3(c), co_obj);
         faces_num++;
       }
     }
     if (faces_num) {
-      co += (inward / float(faces_num) - co_obj) * 1e-3f;
+      const float3 to_centre = inward / float(faces_num) - co_obj;
+      co += to_centre * 1e-3f;
+      /* H86: also a hair inside the surface (against the normal). A vertex whose faces are all seen
+       * edge-on (cube side in an axis ortho view) would otherwise slide along its own plane and miss
+       * the front face it hides behind (inside a flat patch the centre offset above is ~0); desktop's depth buffer hides it. */
+      float3 nor(0.0f);
+      if (vert) {
+        nor = float3(vert->no);
+      }
+      else if (edge) {
+        nor = float3(edge->v1->no) + float3(edge->v2->no);
+      }
+      if (math::length(nor) > 1e-6f) {
+        co -= math::normalize(nor) * (1e-3f * spread / float(faces_num));
+      }
     }
     const float3 co_world = math::transform_point(trees[tree_i].obmat, co);
     const float3 to_eye = float3(start) - co_world;
