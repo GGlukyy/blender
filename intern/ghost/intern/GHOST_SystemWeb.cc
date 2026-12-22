@@ -15,7 +15,6 @@
 #include "GHOST_EventCursor.hh"
 #include "GHOST_EventKey.hh"
 #include "GHOST_EventTrackpad.hh"
-#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -29,14 +28,6 @@
 
 /* --- Static trampolines ----------------------------------------------------- */
 
-/* Apple Pencil / stylus data from the page (demo/src/touch.js). DOM MouseEvents carry no pressure,
- * so JS stores the latest PointerEvent sample here (shared wasm memory) right before it dispatches
- * the synthetic mouse event; handleMouse() attaches it as tablet data so sculpt/paint brushes get
- * pressure and tilt. */
-static std::atomic<int> g_pen_active{0};
-static std::atomic<float> g_pen_pressure{1.0f};
-static std::atomic<float> g_pen_xtilt{0.0f};
-static std::atomic<float> g_pen_ytilt{0.0f};
 /* Clipboard. Blender calls these synchronously from its (worker) thread, but the async Clipboard API
  * lives on the page's main thread. So: an in-process copy (Blender -> Blender always works), mirrored
  * to navigator.clipboard on put (best effort), and filled from the page's `paste` event
@@ -82,17 +73,6 @@ void GHOST_SystemWeb::putClipboard(const char *buffer, bool /*selection*/) const
       copy);
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void blender_web_pen(int active,
-                                                     float pressure,
-                                                     float xtilt,
-                                                     float ytilt)
-{
-  g_pen_pressure = pressure;
-  g_pen_xtilt = xtilt;
-  g_pen_ytilt = ytilt;
-  g_pen_active = active;
-}
-
 /* T8: two-finger touch navigation (demo/src/touch.js). One synthetic mouse drag can carry either
  * pan (Shift+MMB) or zoom (Ctrl+MMB), never both, so a pinch-while-panning had to pick one. Touch
  * now sends pan + pinch deltas here instead; processEvents() turns them into trackpad events
@@ -117,16 +97,22 @@ extern "C" EMSCRIPTEN_KEEPALIVE void blender_web_touch_nav(
   g_tnav_dirty = true;
 }
 
-static GHOST_TabletData web_tablet_data()
+/* Apple Pencil / stylus data. DOM MouseEvents carry no pressure, so the page (demo/src/touch.js penXY) packs the
+ * sample of the PointerEvent into the otherwise unused screenX/screenY of the synthetic event it is made from:
+ * screenX = -1000000 - pressure * 4095, screenY = (256 + tilt_x * 255) + (256 + tilt_y * 255) * 512. In the event
+ * itself (not in shared memory), because many events are read in one frame. */
+static GHOST_TabletData web_tablet_data(const EmscriptenMouseEvent *e)
 {
-  if (!g_pen_active.load()) {
+  const int pressure = -1000000 - int(e->screenX);
+  if (pressure < 0 || pressure > 4095) {
     return GHOST_TABLET_DATA_NONE;
   }
+  const int tilt = int(e->screenY);
   GHOST_TabletData td;
   td.Active = GHOST_kTabletModeStylus;
-  td.Pressure = g_pen_pressure.load();
-  td.Xtilt = g_pen_xtilt.load();
-  td.Ytilt = g_pen_ytilt.load();
+  td.Pressure = pressure / 4095.0f;
+  td.Xtilt = ((tilt & 511) - 256) / 255.0f;
+  td.Ytilt = ((tilt >> 9) - 256) / 255.0f;
   return td;
 }
 
@@ -426,13 +412,13 @@ bool GHOST_SystemWeb::handleMouse(int event_type, const EmscriptenMouseEvent *e)
   }
 
   modifiers_.set(GHOST_kModifierKeyLeftShift, e->shiftKey);
-  modifiers_.set(GHOST_kModifierKeyLeftControl, e->ctrlKey);
+  modifiers_.set(GHOST_kModifierKeyLeftControl, e->ctrlKey || e->metaKey); /* Cmd + click = Ctrl + click */
   modifiers_.set(GHOST_kModifierKeyLeftAlt, e->altKey);
 
   switch (event_type) {
     case EMSCRIPTEN_EVENT_MOUSEMOVE:
       pushEvent(std::unique_ptr<const GHOST_IEvent>(new GHOST_EventCursor(
-          t, GHOST_kEventCursorMove, window_, cursor_x_, cursor_y_, web_tablet_data())));
+          t, GHOST_kEventCursorMove, window_, cursor_x_, cursor_y_, web_tablet_data(e))));
       return true;
     case EMSCRIPTEN_EVENT_MOUSEDOWN:
     case EMSCRIPTEN_EVENT_MOUSEUP: {
@@ -445,7 +431,7 @@ bool GHOST_SystemWeb::handleMouse(int event_type, const EmscriptenMouseEvent *e)
                                       down ? GHOST_kEventButtonDown : GHOST_kEventButtonUp,
                                       window_,
                                       button,
-                                      web_tablet_data())));
+                                      web_tablet_data(e))));
       return true;
     }
     default:
@@ -480,6 +466,10 @@ bool GHOST_SystemWeb::handleKey(int event_type, const EmscriptenKeyboardEvent *e
     if (len != 0 && strlen(e->key) == len) {
       memcpy(utf8, e->key, len);
     }
+  }
+  /* First half of an accent (Czech ˇ + C): not the key's US meaning, the text comes from the page (kbd-input). */
+  if (strcmp(e->key, "Dead") == 0) {
+    return false;
   }
   /* A key with no known `code` (iOS soft keyboard, non-US layouts) is still text input: let it
    * through as EVT_UNKNOWNKEY carrying only the UTF-8. */
