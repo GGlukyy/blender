@@ -1225,6 +1225,13 @@ static void setup_app_data(bContext *C,
      * (see also #read_global in `readfile.cc`). */
     bmain->recovered = true;
     STRNCPY(bmain->filepath, bfd->filepath);
+#ifdef __EMSCRIPTEN__
+    /* Web autosave of a never saved scene has no original path: stay unsaved, otherwise Save would write into the
+     * autosave file and the next session's rotation would overwrite it. */
+    if (StringRef(bmain->filepath).startswith("/opfs/home/_autosave")) {
+      bmain->filepath[0] = '\0';
+    }
+#endif
   }
 
   /* Set the loaded .blend file path for crash recovery. */

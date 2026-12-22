@@ -2286,7 +2286,10 @@ static bool wm_file_write(bContext *C,
   /* Don't forget not to return without! */
   WM_cursor_wait(true);
 
-  if (U.file_preview_type != USER_FILE_PREVIEW_NONE) {
+  /* Recovery files (web autosave): no thumbnail and no `.blend1` versions, same as desktop autosave. */
+  const bool is_recovery_file = (fileflags & G_FILE_RECOVER_WRITE) != 0;
+
+  if (U.file_preview_type != USER_FILE_PREVIEW_NONE && !is_recovery_file) {
     /* Blend file thumbnail.
      *
      * - Save before exiting edit-mode, otherwise evaluated-mesh for shared data gets corrupted.
@@ -2344,7 +2347,7 @@ static bool wm_file_write(bContext *C,
 
   BlendFileWriteParams blend_write_params{};
   blend_write_params.remap_mode = remap_mode;
-  blend_write_params.use_save_versions = true;
+  blend_write_params.use_save_versions = !is_recovery_file;
   blend_write_params.use_save_as_copy = use_save_as_copy;
   blend_write_params.thumb = thumb;
 
@@ -4234,6 +4237,7 @@ static void save_set_filepath(bContext *C, wmOperator *op)
 
 static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op);
 #ifdef __EMSCRIPTEN__
+#  define WEB_AUTOSAVE_FILE "/opfs/home/_autosave.blend"
 static bool wm_save_mainfile_check(bContext *C, wmOperator *op);
 #endif
 
@@ -4267,8 +4271,9 @@ static wmOperatorStatus wm_web_save_download(bContext *C, wmOperator *op)
           if (typeof window !== "undefined" && window.__blenderSaveDownload) {
             window.__blenderSaveDownload(UTF8ToString($0));
           }
+          _free($0);
         },
-        filepath);
+        strdup(filepath)); /* Async call: a stack buffer is gone before JS reads it, so JS owns a copy. */
   }
   return st;
 }
@@ -4441,6 +4446,14 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
 
   /* Set compression flag. */
   SET_FLAG_FROM_TEST(fileflags, RNA_boolean_get(op->ptr, "compress"), G_FILE_COMPRESS);
+
+#ifdef __EMSCRIPTEN__
+  /* The page's own autosave (main.js): a recovery file like #WM_autosave_write, so that
+   * WM_OT_recover_auto_save brings back the original file path. */
+  if (use_save_as_copy && STREQ(filepath, WEB_AUTOSAVE_FILE)) {
+    fileflags |= G_FILE_RECOVER_WRITE;
+  }
+#endif
 
   const bool success = wm_file_write(
       C, filepath, fileflags, remap_mode, use_save_as_copy, op->reports);
@@ -4624,7 +4637,17 @@ static wmOperatorStatus wm_save_mainfile_invoke(bContext *C,
     }
   }
 
-  if (blendfile_path[0] != '\0') {
+#ifdef __EMSCRIPTEN__
+  /* After a reload the restored file can point to a folder that is no longer mounted (or `/uploads`, which lives in
+   * memory): ask for a place like for an unsaved file instead of failing. */
+  char blendfile_dir[FILE_MAX];
+  BLI_path_split_dir_part(blendfile_path, blendfile_dir, sizeof(blendfile_dir));
+  const bool has_place = blendfile_path[0] != '\0' && BLI_is_dir(blendfile_dir);
+#else
+  const bool has_place = blendfile_path[0] != '\0';
+#endif
+
+  if (has_place) {
     if (BKE_main_needs_overwrite_confirm(bmain)) {
       wm_save_file_overwrite_dialog(C, op);
       ret = OPERATOR_INTERFACE;
