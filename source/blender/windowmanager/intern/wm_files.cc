@@ -4274,6 +4274,16 @@ static wmOperatorStatus wm_web_save_download(bContext *C, wmOperator *op)
 
   const wmOperatorStatus st = wm_save_as_mainfile_exec(C, op);
   if (st == OPERATOR_FINISHED) {
+    PropertyRNA *prop = RNA_struct_find_property(op->ptr, "incremental");
+    if (prop && RNA_property_boolean_get(op->ptr, prop)) {
+      /* The name was counted up: hand over that file, the session goes on under the new name. */
+      STRNCPY(filepath, BKE_main_blendfile_path(bmain));
+      if (filepath_orig[0]) {
+        char dir[FILE_MAX];
+        BLI_path_split_dir_part(filepath_orig, dir, sizeof(dir));
+        BLI_path_join(filepath_orig, sizeof(filepath_orig), dir, BLI_path_basename(filepath));
+      }
+    }
     if (filepath_orig[0]) {
       STRNCPY(bmain->filepath, filepath_orig);
     }
@@ -4378,6 +4388,17 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
   Main *bmain = CTX_data_main(C);
   char filepath[FILE_MAX];
   const bool is_save_as = (op->type->invoke == wm_save_as_mainfile_invoke);
+#ifdef __EMSCRIPTEN__
+  /* File > Save in the menu and "Save" in the "Save changes?" dialog come here without invoke. Firefox/Safari have no
+   * place on disk: the file is in memory, in a dropped folder that cannot be written, or that place is gone after a
+   * restore. Hand the file over like Ctrl+S (it sets the path, so this runs once). */
+  if (!g_web_has_fsaccess && !is_save_as && !RNA_struct_property_is_set(op->ptr, "filepath")) {
+    const char *cur = BKE_main_blendfile_path(bmain);
+    if (STRPREFIX(cur, "/tmp/websave/") || STRPREFIX(cur, "/uploads/") || STRPREFIX(cur, "/mnt/")) {
+      return wm_web_save_download(C, op);
+    }
+  }
+#endif
   const bool use_save_as_copy = is_save_as && RNA_boolean_get(op->ptr, "copy");
 
   PropertyRNA *prop = RNA_struct_find_property(op->ptr, "incremental");
