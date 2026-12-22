@@ -483,6 +483,8 @@ static void writedata_do_write(WriteData *wd, const void *mem, const size_t meml
 
   if (memlen > INT_MAX) {
     BLI_assert_msg(0, "Cannot write chunks bigger than INT_MAX.");
+    /* Fail the save instead of writing a file with a missing block. */
+    wd->validation_data.critical_error = true;
     return;
   }
 
@@ -925,6 +927,8 @@ static void writestruct_at_address_nr(WriteData *wd,
   {
     if (len_in_bytes > INT32_MAX) {
       CLOG_ERROR(&LOG, "Cannot write chunks bigger than INT_MAX.");
+      /* Fail the save instead of writing a file with a missing block. */
+      wd->validation_data.critical_error = true;
       return;
     }
   }
@@ -1079,6 +1083,8 @@ static void writedata(
       len > INT_MAX)
   {
     BLI_assert_msg(0, "Cannot write chunks bigger than INT_MAX.");
+    /* Fail the save instead of writing a file with a missing block. */
+    wd->validation_data.critical_error = true;
     return;
   }
 

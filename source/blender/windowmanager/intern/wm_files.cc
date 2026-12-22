@@ -4264,8 +4264,17 @@ static wmOperatorStatus wm_web_save_download(bContext *C, wmOperator *op)
   wm_save_mainfile_check(C, op); /* ensure a .blend extension */
   RNA_string_get(op->ptr, "filepath", filepath);
 
+  /* The memory folder is only a stop on the way to the user's device: `//textures/a.png` has to stay as it is (not
+   * become `//../../uploads/textures/a.png`), and the open file keeps its own path. */
+  RNA_boolean_set(op->ptr, "relative_remap", false);
+  char filepath_orig[FILE_MAX];
+  STRNCPY(filepath_orig, cur ? cur : "");
+
   const wmOperatorStatus st = wm_save_as_mainfile_exec(C, op);
   if (st == OPERATOR_FINISHED) {
+    if (filepath_orig[0]) {
+      STRNCPY(bmain->filepath, filepath_orig);
+    }
     MAIN_THREAD_ASYNC_EM_ASM(
         {
           if (typeof window !== "undefined" && window.__blenderSaveDownload) {
@@ -4452,6 +4461,8 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
    * WM_OT_recover_auto_save brings back the original file path. */
   if (use_save_as_copy && STREQ(filepath, WEB_AUTOSAVE_FILE)) {
     fileflags |= G_FILE_RECOVER_WRITE;
+    /* Painted and generated images are not saved anywhere else yet. */
+    ED_image_internal_autosave_flush(bmain);
   }
 #endif
 

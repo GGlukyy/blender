@@ -1933,7 +1933,13 @@ void BKE_sound_init_once() {}
 void BKE_sound_init(Main * /*bmain*/) {}
 void BKE_sound_exit_once() {}
 void BKE_sound_load(Main * /*bmain*/, bSound * /*sound*/) {}
-void BKE_sound_packfile_ensure(Main * /*bmain*/, bSound * /*sound*/, ReportList * /*reports*/) {}
+void BKE_sound_packfile_ensure(Main *bmain, bSound *sound, ReportList *reports)
+{
+  /* Packing only copies the file, no need for Audaspace (web: sounds picked from the device exist only in memory). */
+  if (sound->packedfile == nullptr) {
+    sound->packedfile = BKE_packedfile_new(reports, sound->filepath, ID_BLEND_PATH(bmain, &sound->id));
+  }
+}
 void BKE_sound_create_scene(Scene * /*scene*/) {}
 void BKE_sound_destroy_scene(Scene * /*scene*/) {}
 void BKE_sound_lock() {}
