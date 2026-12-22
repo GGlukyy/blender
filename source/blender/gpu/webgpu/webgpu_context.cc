@@ -2688,8 +2688,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
       key = (key ^ b[i]) * 1099511628211ull;
     }
   };
-  const void *sh_ptr = shader;
-  h64(&sh_ptr, sizeof(sh_ptr));
+  h64(&shader->uid, sizeof(shader->uid));
   for (const WGPUBindGroupEntry &e : entries) {
     h64(&e.binding, sizeof(e.binding));
     h64(&e.buffer, sizeof(e.buffer));

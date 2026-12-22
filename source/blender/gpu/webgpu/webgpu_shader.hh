@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,10 @@ class WebGPUShader : public Shader {
   std::vector<std::string> spec_keys_;
 
  public:
+  /* Never reused, unlike the address: pipeline and bind group caches outlive the shader, a new
+   * shader at a freed address would get the old one's pipeline (wrong bind group layout). */
+  const uint64_t uid;
+
   WebGPUShader(const char *name);
   ~WebGPUShader() override;
 

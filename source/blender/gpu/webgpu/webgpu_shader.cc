@@ -1352,12 +1352,13 @@ static std::string join_sources(MutableSpan<StringRefNull> sources)
   return out;
 }
 
-WebGPUShader::WebGPUShader(const char *name) : Shader(name) {}
+static std::atomic<uint64_t> g_shader_uid = 1;
+
+WebGPUShader::WebGPUShader(const char *name) : Shader(name), uid(g_shader_uid++) {}
 
 WebGPUShader::~WebGPUShader()
 {
-  /* Bind groups are cached keyed on the shader pointer — a later allocation
-   * could recycle it and hit stale groups with a different layout. */
+  /* The cached bind groups keep their buffers and textures alive. */
   WebGPUContext::clear_bind_group_cache_all_contexts();
   if (vertex_module_) {
     wgpuShaderModuleRelease(vertex_module_);

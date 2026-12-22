@@ -1073,8 +1073,7 @@ void WebGPUBatch::record_draw(int vertex_first,
   }
 
   uint64_t key = 1469598103934665603ull;
-  void *sh_ptr = shader;
-  hash_append(key, &sh_ptr, sizeof(sh_ptr));
+  hash_append(key, &shader->uid, sizeof(shader->uid));
   /* Specialization-constant values select a distinct pipeline (WGSL overrides). */
   const uint64_t spec_h = shader->spec_hash();
   hash_append(key, &spec_h, sizeof(spec_h));
@@ -1858,8 +1857,7 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   const WGPUStencilParams stencil = to_wgpu_stencil(gst, mst, depth_fmt);
 
   uint64_t key = 1469598103934665603ull;
-  void *sh_ptr = shader;
-  hash_append(key, &sh_ptr, sizeof(sh_ptr));
+  hash_append(key, &shader->uid, sizeof(shader->uid));
   const uint64_t spec_h = shader->spec_hash();
   hash_append(key, &spec_h, sizeof(spec_h));
   hash_append(key, &topo, sizeof(topo));

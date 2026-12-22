@@ -241,7 +241,7 @@ class WebGPUBackend : public GPUBackend {
       }
       return;
     }
-    const uint64_t key = uint64_t(uintptr_t(sh)) ^ sh->spec_hash();
+    const uint64_t key = sh->uid ^ sh->spec_hash();
     WGPUComputePipeline pipe = ctx->compute_pipeline_get(key);
     if (pipe == nullptr) {
       WGPUBindGroupLayout bgl_explicit = ctx->make_bind_group_layout(
@@ -621,7 +621,7 @@ class WebGPUBackend : public GPUBackend {
     {
       return;
     }
-    const uint64_t key = uint64_t(uintptr_t(sh)) ^ sh->spec_hash();
+    const uint64_t key = sh->uid ^ sh->spec_hash();
     WGPUComputePipeline pipe = ctx->compute_pipeline_get(key);
     if (pipe == nullptr) {
       WGPUBindGroupLayout bgl_explicit = ctx->make_bind_group_layout(
