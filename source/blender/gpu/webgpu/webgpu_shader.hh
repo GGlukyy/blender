@@ -53,6 +53,9 @@ struct WgslResourceBinding {
   /* Stages whose WGSL module declares this binding (1 = vertex, 2 = fragment). Bind group layout
    * visibility follows it so maxStorageBuffersPerShaderStage counts only buffers a stage reads. */
   uint8_t stage_mask = 0;
+  /* Bind table index of the resource (UBO, SSBO, texture or image table, by kind), -1 = not in the
+   * interface. A sampler has the slot of the texture it is paired with. Set by resolve_binding_slots. */
+  int slot = -1;
 };
 
 /* One @location the vertex entry point consumes (parsed from the WGSL). WebGPU
@@ -114,6 +117,7 @@ class WebGPUShader : public Shader {
   WGPUBuffer pc_slice_buf_ = nullptr;
   uint64_t pc_slice_off_ = 0;
   uint32_t pc_slice_epoch_ = 0;
+  const void *pc_slice_ctx_ = nullptr; /* Context that owns the arena of the slice. */
   uint8_t *push_const_data_ = nullptr;
   size_t push_const_size_ = 0;
   bool push_const_dirty_ = false;

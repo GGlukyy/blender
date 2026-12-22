@@ -1263,9 +1263,8 @@ void WebGPUBatch::record_draw(int vertex_first,
   /* Build the bind group BEFORE opening the render pass: bind-group assembly
      triggers lazy buffer uploads (push constants, dirty UBOs) whose GL-ordering
      guard flushes any open pass (see flush_if_pass_open). */
-  WGPUBindGroupLayout bgl = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
   BindDynOffsets dyn;
-  WGPUBindGroup bg = ctx->build_bind_group(shader, shader->render_bindings(), bgl, &dyn);
+  WGPUBindGroup bg = ctx->build_bind_group(shader, shader->render_bindings(), pipeline, nullptr, &dyn);
 
   WGPUBuffer ibuf = nullptr;
   if (elem_() != nullptr) {
@@ -1400,7 +1399,6 @@ void WebGPUBatch::record_draw(int vertex_first,
       if (bg) {
         wgpuBindGroupRelease(bg);
       }
-      wgpuBindGroupLayoutRelease(bgl);
       return;
     }
   }
@@ -1421,7 +1419,6 @@ void WebGPUBatch::record_draw(int vertex_first,
     if (bg) {
       wgpuBindGroupRelease(bg);
     }
-    wgpuBindGroupLayoutRelease(bgl);
     return;
   }
   apply_viewport_scissor(pass, fb);
@@ -1731,7 +1728,6 @@ void WebGPUBatch::record_draw(int vertex_first,
   if (bg) {
     wgpuBindGroupRelease(bg);
   }
-  wgpuBindGroupLayoutRelease(bgl);
 }
 
 void webgpu_immediate_draw(GPUPrimType prim_type,
@@ -2012,11 +2008,9 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   }
 
   /* Bind group BEFORE opening the pass (lazy uploads must not land mid-pass). */
-  WGPUBindGroupLayout bgl = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
   BindDynOffsets dyn;
-  WGPUBindGroup bg = ctx->build_bind_group(shader, shader->render_bindings(), bgl, &dyn);
+  WGPUBindGroup bg = ctx->build_bind_group(shader, shader->render_bindings(), pipeline, nullptr, &dyn);
   if (bg == nullptr && !shader->render_bindings().empty()) {
-    wgpuBindGroupLayoutRelease(bgl);
     return;
   }
 
@@ -2030,7 +2024,6 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
     if (bg) {
       wgpuBindGroupRelease(bg);
     }
-    wgpuBindGroupLayoutRelease(bgl);
     return;
   }
   apply_viewport_scissor(pass, fb);
@@ -2060,7 +2053,6 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   if (bg) {
     wgpuBindGroupRelease(bg);
   }
-  wgpuBindGroupLayoutRelease(bgl);
 }
 
 }  // namespace blender::gpu

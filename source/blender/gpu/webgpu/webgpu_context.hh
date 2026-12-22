@@ -93,6 +93,46 @@ struct WebGPUApiTimer {
   }
 };
 
+/* Collects small writes that go to growing offsets of one buffer into one queue write (P9). A queue write runs
+ * before the next submit whenever it is issued, so it is enough to flush before that submit, before the offsets
+ * restart and before the buffer is freed. */
+struct WebGPUWriteBatch {
+  WGPUBuffer buf = nullptr;
+  uint64_t start = 0;
+  std::vector<uint8_t> data;
+
+  void add(WGPUQueue queue, WGPUBuffer dst, uint64_t offset, const void *src, size_t size)
+  {
+    const uint64_t end = start + data.size();
+    if (!data.empty() && (dst != buf || offset < end || offset - end >= 256)) {
+      flush(queue);
+    }
+    if (size >= 64 * 1024) {
+      flush(queue);
+      wgpu_counted_write(queue, dst, offset, src, size);
+      return;
+    }
+    if (data.empty()) {
+      buf = dst;
+      start = offset;
+    }
+    data.resize(size_t(offset - start)); /* Zeros in the alignment gap. */
+    const uint8_t *bytes = static_cast<const uint8_t *>(src);
+    data.insert(data.end(), bytes, bytes + size);
+    if (data.size() >= 256 * 1024) {
+      flush(queue);
+    }
+  }
+  void flush(WGPUQueue queue)
+  {
+    if (!data.empty()) {
+      wgpu_counted_write(queue, buf, start, data.data(), data.size());
+      data.clear();
+    }
+    buf = nullptr;
+  }
+};
+
 class WebGPUTexture;
 
 /* WebGPU baseline per-stage binding counts. */
@@ -415,11 +455,12 @@ class WebGPUContext : public Context {
 
   /* Assemble a group-0 bind group for `shader` from the current binding tables,
    * driven by the WGSL-parsed `bindings` (the exact set the pipeline expects),
-   * using the pipeline's auto-derived layout `bgl`. Returns null if no device or
+   * using the layout of the pipeline (render or compute, the other is null). Returns null if no device or
    * if a required resource is unbound (the draw is then skipped). */
   WGPUBindGroup build_bind_group(WebGPUShader *shader,
                                  const std::vector<WgslResourceBinding> &bindings,
-                                 WGPUBindGroupLayout bgl,
+                                 WGPURenderPipeline render_pipe,
+                                 WGPUComputePipeline compute_pipe,
                                  BindDynOffsets *r_dyn = nullptr);
 
   /* A cached default linear/repeat sampler used for all sampler bindings until
@@ -445,6 +486,9 @@ class WebGPUContext : public Context {
   gpu::Texture *backbuffer_color_ = nullptr;
   gpu::Texture *backbuffer_depth_ = nullptr;
   int backbuffer_w_ = 0, backbuffer_h_ = 0;
+  /* Scratch of build_bind_group. */
+  std::vector<WGPUBindGroupEntry> bg_entries_;
+  std::vector<bool> bg_view_replaced_;
   WGPUBuffer null_attr_buffer_ = nullptr;
   /* Transient uniform arena (see uniform_arena_alloc). The cursor RESETS every
    * present (uniform_arena_reset) so push-constant slices land at the SAME
@@ -479,6 +523,8 @@ class WebGPUContext : public Context {
    * queue.writeBuffer into it can NEVER retroactively affect an already
    * recorded draw — no pass flush/submit needed. Full chunks are released (bind
    * groups/command buffers keep them alive until the GPU is done). */
+  WebGPUWriteBatch uniform_writes;
+  WebGPUWriteBatch immediate_writes;
   bool uniform_arena_alloc(uint64_t size, WGPUBuffer &r_buf, uint64_t &r_off);
   uint32_t uniform_arena_epoch() const
   {
@@ -488,6 +534,7 @@ class WebGPUContext : public Context {
   {
     /* Safe to reuse: everything referencing the old slices was submitted at
      * present, and queue writes enqueued afterwards execute after them. */
+    uniform_writes.flush(queue_);
     uni_arena_off_ = 0;
     uni_arena_epoch_++;
     for (WGPUBuffer b : uni_arena_retired_) {

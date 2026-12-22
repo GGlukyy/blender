@@ -1628,14 +1628,14 @@ bool WebGPUShader::push_const_slice(WGPUBuffer &r_buf, uint64_t &r_off, uint64_t
   /* A slice from a previous frame lives in reused arena space (the arena
    * resets every present) — it MUST be re-uploaded even when clean. */
   if (push_const_dirty_ || pc_slice_buf_ == nullptr ||
-      pc_slice_epoch_ != ctx->uniform_arena_epoch())
+      pc_slice_epoch_ != ctx->uniform_arena_epoch() || pc_slice_ctx_ != ctx)
   {
     WGPUBuffer buf = nullptr;
     uint64_t off = 0;
     if (!ctx->uniform_arena_alloc(push_const_size_, buf, off)) {
       return false;
     }
-    wgpu_counted_write(ctx->queue(), buf, off, push_const_data_, push_const_size_);
+    ctx->uniform_writes.add(ctx->queue(), buf, off, push_const_data_, push_const_size_);
     wgpuBufferAddRef(buf);
     if (pc_slice_buf_) {
       wgpuBufferRelease(pc_slice_buf_);
@@ -1643,6 +1643,7 @@ bool WebGPUShader::push_const_slice(WGPUBuffer &r_buf, uint64_t &r_off, uint64_t
     pc_slice_buf_ = buf;
     pc_slice_off_ = off;
     pc_slice_epoch_ = ctx->uniform_arena_epoch();
+    pc_slice_ctx_ = ctx;
     push_const_dirty_ = false;
   }
   r_buf = pc_slice_buf_;
@@ -2176,6 +2177,54 @@ static void promote_texel_buffers(std::string &src)
   src.insert(ap + 2, decl);
 }
 
+/* The interface lookups hash the resource name, too slow for every draw. */
+static void resolve_binding_slots(const ShaderInterface *iface,
+                                  std::vector<WgslResourceBinding> &bindings)
+{
+  if (iface == nullptr) {
+    return;
+  }
+  for (WgslResourceBinding &b : bindings) {
+    const StringRefNull name(b.res_name.c_str());
+    const ShaderInput *in = nullptr;
+    int slot_max = 0;
+    switch (b.kind) {
+      case WgslResourceBinding::UBO:
+        in = iface->ubo_get(name);
+        slot_max = WEBGPU_MAX_UBO;
+        break;
+      case WgslResourceBinding::SSBO:
+        in = b.texel_buffer ? iface->uniform_get(name) : iface->ssbo_get(name);
+        slot_max = b.texel_buffer ? WEBGPU_MAX_TEX : WEBGPU_MAX_SSBO;
+        break;
+      case WgslResourceBinding::TEXTURE:
+        in = iface->uniform_get(name);
+        slot_max = WEBGPU_MAX_TEX;
+        break;
+      case WgslResourceBinding::STORAGE_TEXTURE:
+        in = iface->uniform_get(name);
+        slot_max = WEBGPU_MAX_IMAGE;
+        break;
+      case WgslResourceBinding::SAMPLER:
+      case WgslResourceBinding::PUSH_CONST:
+        break;
+    }
+    b.slot = (in != nullptr && in->binding >= 0 && in->binding < slot_max) ? in->binding : -1;
+  }
+  /* The sampler at binding N+128 pairs with the texture at binding N. */
+  for (WgslResourceBinding &b : bindings) {
+    if (b.kind != WgslResourceBinding::SAMPLER || b.binding < 128) {
+      continue;
+    }
+    for (const WgslResourceBinding &tex : bindings) {
+      if (tex.kind == WgslResourceBinding::TEXTURE && tex.binding == b.binding - 128) {
+        b.slot = tex.slot;
+        break;
+      }
+    }
+  }
+}
+
 /* Translate all present stages GLSL -> SPIR-V -> WGSL and parse the WGSL
  * metadata (bindings, outputs, vertex inputs). DEFERRED to first use: Blender
  * batch-precompiles whole shader modules (opening the Add menu compiled 174
@@ -2266,6 +2315,8 @@ void WebGPUShader::ensure_translated()
     parse_wgsl_bindings(vertex_wgsl_, render_bindings_, 1);
     parse_wgsl_bindings(fragment_wgsl_, render_bindings_, 2);
     parse_wgsl_bindings(compute_wgsl_, compute_bindings_);
+    resolve_binding_slots(this->interface, render_bindings_);
+    resolve_binding_slots(this->interface, compute_bindings_);
     frag_output_mask_ = parse_fragment_output_mask(fragment_wgsl_);
     wrap_bare_frag_depth(fragment_wgsl_);
     parse_vertex_inputs(vertex_wgsl_, vertex_inputs_);

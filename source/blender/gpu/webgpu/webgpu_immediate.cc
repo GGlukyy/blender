@@ -107,6 +107,7 @@ void WebGPUImmediate::end()
         return;
       }
       if (ring_ != nullptr) {
+        ctx->immediate_writes.flush(ctx->queue());
         /* Recorded commands hold their own reference; destroy is sequenced after them. */
         wgpu_scrub_buffer_all_contexts(ring_);
         wgpu_buffer_free(ring_);
@@ -116,7 +117,7 @@ void WebGPUImmediate::end()
       off = 0;
     }
     buf = ring_;
-    wgpu_counted_write(ctx->queue(), buf, off, data_.data(), buf_size);
+    ctx->immediate_writes.add(ctx->queue(), buf, off, data_.data(), buf_size);
     ring_off_ = off + buf_size;
   }
   else {

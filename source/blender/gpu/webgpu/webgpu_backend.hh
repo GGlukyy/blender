@@ -303,14 +303,12 @@ class WebGPUBackend : public GPUBackend {
       fflush(stderr);
     }
     ctx->render_pass_end();
-    WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
     step("build_bind_group");
     BindDynOffsets dyn;
-    WGPUBindGroup bg = ctx->build_bind_group(sh, sh->compute_bindings(), bgl, &dyn);
+    WGPUBindGroup bg = ctx->build_bind_group(sh, sh->compute_bindings(), nullptr, pipe, &dyn);
     step("bind_group_built");
     WGPUCommandEncoder enc = ctx->ensure_encoder();
     if (enc == nullptr) {
-      wgpuBindGroupLayoutRelease(bgl);
       return;
     }
     WGPUComputePassEncoder cpass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
@@ -340,7 +338,6 @@ class WebGPUBackend : public GPUBackend {
     if (bg) {
       wgpuBindGroupRelease(bg);
     }
-    wgpuBindGroupLayoutRelease(bgl);
     /* Isolate this dispatch in its own command buffer (see flush_encoder). */
     step("flush_encoder");
     ctx->flush_encoder();
@@ -677,12 +674,10 @@ class WebGPUBackend : public GPUBackend {
       return;
     }
     ctx->render_pass_end();
-    WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
     BindDynOffsets dyn;
-    WGPUBindGroup bg = ctx->build_bind_group(sh, sh->compute_bindings(), bgl, &dyn);
+    WGPUBindGroup bg = ctx->build_bind_group(sh, sh->compute_bindings(), nullptr, pipe, &dyn);
     WGPUCommandEncoder enc = ctx->ensure_encoder();
     if (enc == nullptr) {
-      wgpuBindGroupLayoutRelease(bgl);
       return;
     }
     WGPUComputePassEncoder cpass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
@@ -696,7 +691,6 @@ class WebGPUBackend : public GPUBackend {
     if (bg) {
       wgpuBindGroupRelease(bg);
     }
-    wgpuBindGroupLayoutRelease(bgl);
     ctx->flush_encoder();
     debug_sum_ssbos(ctx, sh);
   }

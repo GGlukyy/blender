@@ -711,6 +711,8 @@ void webgpu_stat_flush_dump()
 void WebGPUContext::flush_encoder()
 {
   WebGPUApiTimer api_timer;
+  uniform_writes.flush(queue_);
+  immediate_writes.flush(queue_);
   if (encoder_ == nullptr) {
     return;
   }
@@ -1443,6 +1445,7 @@ bool WebGPUContext::uniform_arena_alloc(uint64_t size, WGPUBuffer &r_buf, uint64
   const uint64_t aligned = (size + 255u) & ~uint64_t(255u);
   if (uni_arena_buf_ == nullptr || uni_arena_off_ + aligned > uni_arena_cap_) {
     if (uni_arena_buf_) {
+      uniform_writes.flush(queue_);
       uni_arena_retired_.push_back(uni_arena_buf_); /* Destroyed at uniform_arena_reset(). */
     }
     uni_arena_cap_ = std::max<uint64_t>(aligned, 256 * 1024);
@@ -2278,7 +2281,8 @@ WebGPUTexture *WebGPUContext::bound_storage_image(WebGPUShader *shader, const ch
 
 WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
                                               const std::vector<WgslResourceBinding> &bindings,
-                                              WGPUBindGroupLayout bgl,
+                                              WGPURenderPipeline render_pipe,
+                                              WGPUComputePipeline compute_pipe,
                                               BindDynOffsets *r_dyn)
 {
   if (r_dyn) {
@@ -2287,8 +2291,8 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
   if (device_ == nullptr || shader == nullptr || shader->interface == nullptr) {
     return nullptr;
   }
-  ShaderInterface *iface = shader->interface;
-  std::vector<WGPUBindGroupEntry> entries;
+  std::vector<WGPUBindGroupEntry> &entries = bg_entries_; /* Member: no allocation per draw. */
+  entries.clear();
   /* snapshot_for_sampling() returns a NEW view every call (D6: leaked ~30 views/s in EEVEE, the JS wrapper stayed alive forever):
    * the bind group (and the cache, via AddRef below) keep their own reference, so drop ours on every exit path. */
   struct OwnedViews {
@@ -2303,10 +2307,6 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
   bool incomplete = false;
   extern int g_stat_bindgroups;
   g_stat_bindgroups++;
-
-  const bool dbg = false;
-  static int s_dbg_n = 0;
-  const bool dbg_log = dbg && (s_dbg_n++ < 60);
 
   for (const WgslResourceBinding &b : bindings) {
     WGPUBindGroupEntry e = {};
@@ -2332,19 +2332,16 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
         break;
       }
       case WgslResourceBinding::UBO: {
-        const ShaderInput *in = iface->ubo_get(StringRefNull(b.res_name.c_str()));
-        int slot = in ? in->binding : -1;
-        e.buffer = (slot >= 0 && slot < WEBGPU_MAX_UBO) ? bound_ubo_[slot] : nullptr;
+        e.buffer = (b.slot >= 0) ? bound_ubo_[b.slot] : nullptr;
         e.size = WGPU_WHOLE_SIZE;
         break;
       }
       case WgslResourceBinding::SSBO: {
         if (b.texel_buffer) {
-          const ShaderInput *tin = iface->uniform_get(StringRefNull(b.res_name.c_str()));
-          const int tslot = tin ? tin->binding : -1;
-          const bool ok = tslot >= 0 && tslot < WEBGPU_MAX_TEX && bound_texbuf_[tslot] != nullptr &&
+          const int tslot = b.slot;
+          const bool ok = tslot >= 0 && bound_texbuf_[tslot] != nullptr &&
                           bound_texbuf_bytes_[tslot] == b.texel_bytes;
-          if (!ok && tslot >= 0 && tslot < WEBGPU_MAX_TEX && bound_texbuf_[tslot] != nullptr) {
+          if (!ok && tslot >= 0 && bound_texbuf_[tslot] != nullptr) {
             static int s_warn = 0;
             if (s_warn++ < 8) {
               fprintf(stderr,
@@ -2358,24 +2355,18 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
           e.size = WGPU_WHOLE_SIZE;
           break;
         }
-        const ShaderInput *in = iface->ssbo_get(StringRefNull(b.res_name.c_str()));
-        int slot = in ? in->binding : -1;
-        e.buffer = (slot >= 0 && slot < WEBGPU_MAX_SSBO) ? bound_ssbo_[slot] : nullptr;
+        e.buffer = (b.slot >= 0) ? bound_ssbo_[b.slot] : nullptr;
         e.size = WGPU_WHOLE_SIZE;
         break;
       }
       case WgslResourceBinding::TEXTURE: {
-        const ShaderInput *in = iface->uniform_get(StringRefNull(b.res_name.c_str()));
-        int slot = in ? in->binding : -1;
-        WebGPUTexture *t = (slot >= 0 && slot < WEBGPU_MAX_TEX) ? bound_tex_[slot] : nullptr;
+        WebGPUTexture *t = (b.slot >= 0) ? bound_tex_[b.slot] : nullptr;
         /* Depth-stencil textures must be bound through a single-aspect view. */
         e.textureView = t ? t->wgpu_sample_view() : nullptr;
         break;
       }
       case WgslResourceBinding::STORAGE_TEXTURE: {
-        const ShaderInput *in = iface->uniform_get(StringRefNull(b.res_name.c_str()));
-        int slot = in ? in->binding : -1;
-        WebGPUTexture *t = (slot >= 0 && slot < WEBGPU_MAX_IMAGE) ? bound_image_[slot] : nullptr;
+        WebGPUTexture *t = (b.slot >= 0) ? bound_image_[b.slot] : nullptr;
         /* Storage bindings require a single-mip view. */
         e.textureView = t ? t->wgpu_storage_view() : nullptr;
         /* Blender sometimes binds a dummy of a DIFFERENT format than the shader
@@ -2392,25 +2383,14 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
          * bind as unfilterable-float, which WebGPU forbids pairing with a
          * filtering sampler — use the nearest sampler for those. */
         e.sampler = default_sampler();
-        if (b.binding >= 128) {
+        if (b.slot >= 0) {
           /* Honor the GPUSamplerState captured at bind time for the paired
            * texture slot (Closest interpolation, no-mip clamping, extend
            * modes). One hardcoded linear+mip sampler made byte image textures
            * sample low mips during magnification (tex_srgb_file purple mush /
            * mr_elephant muddy-dark albedo). */
-          for (const WgslResourceBinding &tb : bindings) {
-            if (tb.binding != b.binding - 128 || tb.kind != WgslResourceBinding::TEXTURE) {
-              continue;
-            }
-            const ShaderInput *in_tex = iface ? iface->uniform_get(
-                                                    StringRefNull(tb.res_name.c_str())) :
-                                                nullptr;
-            if (in_tex != nullptr) {
-              e.sampler = sampler_for_state(bound_tex_state_get(in_tex->binding));
-            }
-            break;
-          }
-          WebGPUTexture *paired = bound_texture_for_binding(iface, bindings, b.binding - 128);
+          e.sampler = sampler_for_state(bound_tex_state_get(b.slot));
+          WebGPUTexture *paired = bound_tex_[b.slot];
           if (paired && paired->is_depth_format()) {
             e.sampler = nearest_sampler();
           }
@@ -2435,51 +2415,6 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
         fflush(stderr);
       }
     }
-    if (dbg_log) {
-      /* For texture-ish bindings also identify the bound texture (dims/format)
-       * so wrong-texture resolution is visible in the log. */
-      WebGPUTexture *dbg_t = nullptr;
-      if (b.kind == WgslResourceBinding::TEXTURE || b.kind == WgslResourceBinding::STORAGE_TEXTURE)
-      {
-        const ShaderInput *in = iface->uniform_get(StringRefNull(b.res_name.c_str()));
-        int slot = in ? in->binding : -1;
-        if (b.kind == WgslResourceBinding::TEXTURE) {
-          dbg_t = (slot >= 0 && slot < WEBGPU_MAX_TEX) ? bound_tex_[slot] : nullptr;
-        }
-        else {
-          dbg_t = (slot >= 0 && slot < WEBGPU_MAX_IMAGE) ? bound_image_[slot] : nullptr;
-        }
-      }
-      int dbg_slot = -2;
-      if (b.kind == WgslResourceBinding::SSBO) {
-        const ShaderInput *in = iface->ssbo_get(StringRefNull(b.res_name.c_str()));
-        dbg_slot = in ? in->binding : -1;
-      }
-      else if (b.kind == WgslResourceBinding::UBO) {
-        const ShaderInput *in = iface->ubo_get(StringRefNull(b.res_name.c_str()));
-        dbg_slot = in ? in->binding : -1;
-      }
-      fprintf(stderr,
-              "WGPU_BG '%s' @%u kind=%d res='%s' slot=%d -> buf=%p view=%p samp=%p tex=%p %dx%dx%d fmt=%d\n",
-              shader->name_get().c_str(),
-              b.binding,
-              int(b.kind),
-              b.res_name.c_str(),
-              dbg_slot,
-              (void *)e.buffer,
-              (void *)e.textureView,
-              (void *)e.sampler,
-              (void *)dbg_t,
-              dbg_t ? dbg_t->width_get() : -1,
-              dbg_t ? dbg_t->height_get() : -1,
-              dbg_t ? dbg_t->depth_get() : -1,
-              dbg_t ? int(dbg_t->wgpu_format()) : -1);
-      if (e.buffer) {
-        fprintf(stderr, "WGPU_BG    buf-size=%llu\n",
-                (unsigned long long)wgpuBufferGetSize(e.buffer));
-      }
-      fflush(stderr);
-    }
     entries.push_back(e);
   }
 
@@ -2487,15 +2422,21 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
     return nullptr;
   }
 
-  std::vector<bool> view_replaced(entries.size(), false); /* snapshot / dummy substitutes */
+  /* Snapshot / dummy substitutes. */
+  std::vector<bool> &view_replaced = bg_view_replaced_;
+  view_replaced.assign(entries.size(), false);
+  int storage_tex_len = 0;
+  for (const WgslResourceBinding &b : bindings) {
+    storage_tex_len += (b.kind == WgslResourceBinding::STORAGE_TEXTURE);
+  }
   /* Sampled-texture vs storage-texture aliasing on the SAME texture within one
    * bind group is invalid in WebGPU (per-subresource usage scopes) — sample a
    * snapshot copy instead (GL semantics: reads see pre-pass contents). */
-  for (size_t i = 0; i < bindings.size(); i++) {
+  for (size_t i = 0; storage_tex_len > 0 && i < bindings.size(); i++) {
     if (bindings[i].kind != WgslResourceBinding::TEXTURE || entries[i].textureView == nullptr) {
       continue;
     }
-    WebGPUTexture *tex_i = bound_texture_for_binding(iface, bindings, bindings[i].binding);
+    WebGPUTexture *tex_i = (bindings[i].slot >= 0) ? bound_tex_[bindings[i].slot] : nullptr;
     if (tex_i == nullptr) {
       continue;
     }
@@ -2505,10 +2446,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
       {
         continue;
       }
-      const ShaderInput *in_j = iface->uniform_get(StringRefNull(bindings[j].res_name.c_str()));
-      int slot_j = in_j ? in_j->binding : -1;
-      WebGPUTexture *tex_j = (slot_j >= 0 && slot_j < WEBGPU_MAX_IMAGE) ? bound_image_[slot_j] :
-                                                                          nullptr;
+      WebGPUTexture *tex_j = (bindings[j].slot >= 0) ? bound_image_[bindings[j].slot] : nullptr;
       if (tex_j == nullptr || tex_j->wgpu_texture() != tex_i->wgpu_texture()) {
         continue;
       }
@@ -2534,13 +2472,11 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
    * pass where one of them is writable is a validation error in WebGPU (and poisons the whole
    * command buffer). EEVEE 5.3 binds one dummy texture to several unused image slots. Give the
    * later binding a throwaway dummy of its declared format. */
-  for (size_t i = 0; i < bindings.size(); i++) {
+  for (size_t i = 0; storage_tex_len > 1 && i < bindings.size(); i++) {
     if (bindings[i].kind != WgslResourceBinding::STORAGE_TEXTURE || entries[i].textureView == nullptr) {
       continue;
     }
-    const ShaderInput *in_i = iface->uniform_get(StringRefNull(bindings[i].res_name.c_str()));
-    const int slot_i = in_i ? in_i->binding : -1;
-    WebGPUTexture *tex_i = (slot_i >= 0 && slot_i < WEBGPU_MAX_IMAGE) ? bound_image_[slot_i] : nullptr;
+    WebGPUTexture *tex_i = (bindings[i].slot >= 0) ? bound_image_[bindings[i].slot] : nullptr;
     if (tex_i == nullptr) {
       continue;
     }
@@ -2551,9 +2487,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
       {
         continue;
       }
-      const ShaderInput *in_j = iface->uniform_get(StringRefNull(bindings[j].res_name.c_str()));
-      const int slot_j = in_j ? in_j->binding : -1;
-      WebGPUTexture *tex_j = (slot_j >= 0 && slot_j < WEBGPU_MAX_IMAGE) ? bound_image_[slot_j] : nullptr;
+      WebGPUTexture *tex_j = (bindings[j].slot >= 0) ? bound_image_[bindings[j].slot] : nullptr;
       /* Different mip levels (or layers) of one texture are distinct subresources: not aliasing. */
       if (tex_j == nullptr || tex_j->wgpu_texture() != tex_i->wgpu_texture() ||
           tex_j->view_mip() != tex_i->view_mip() ||
@@ -2576,19 +2510,14 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
   {
     /* N1b diagnostic: list every storage-texture binding of groups with >= 2 of them. */
     static int s_diag = 0;
-    int n_st = 0;
-    for (const WgslResourceBinding &b : bindings) {
-      n_st += (b.kind == WgslResourceBinding::STORAGE_TEXTURE);
-    }
-    if (n_st >= 2 && s_diag < 400) {
+    if (storage_tex_len >= 2 && s_diag < 400) {
       s_diag++;
       for (size_t i = 0; i < bindings.size(); i++) {
         if (bindings[i].kind != WgslResourceBinding::STORAGE_TEXTURE) {
           continue;
         }
-        const ShaderInput *in = iface->uniform_get(StringRefNull(bindings[i].res_name.c_str()));
-        const int sl = in ? in->binding : -1;
-        WebGPUTexture *t = (sl >= 0 && sl < WEBGPU_MAX_IMAGE) ? bound_image_[sl] : nullptr;
+        const int sl = bindings[i].slot;
+        WebGPUTexture *t = (sl >= 0) ? bound_image_[sl] : nullptr;
         fprintf(stderr, "WGPU_STDIAG '%s' @%u '%s' view=%p tex=%p wtex=%p mip=%d layer=%d isview=%d acc=%d\n",
                 shader->name_get().c_str(), bindings[i].binding, bindings[i].res_name.c_str(),
                 (void *)entries[i].textureView, (void *)t, t ? (void *)t->wgpu_texture() : nullptr,
@@ -2661,23 +2590,22 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
     WebGPUTexture *t = nullptr;
     bool writable = false;
     if (bindings[i].kind == WgslResourceBinding::STORAGE_TEXTURE) {
-      const ShaderInput *in = iface->uniform_get(StringRefNull(bindings[i].res_name.c_str()));
-      const int sl = in ? in->binding : -1;
-      t = (sl >= 0 && sl < WEBGPU_MAX_IMAGE) ? bound_image_[sl] : nullptr;
+      t = (bindings[i].slot >= 0) ? bound_image_[bindings[i].slot] : nullptr;
       writable = bindings[i].storage_access != WGPUStorageTextureAccess_ReadOnly;
     }
     else if (bindings[i].kind == WgslResourceBinding::TEXTURE) {
-      t = bound_texture_for_binding(iface, bindings, bindings[i].binding);
+      t = (bindings[i].slot >= 0) ? bound_tex_[bindings[i].slot] : nullptr;
     }
     if (t != nullptr && t->wgpu_texture() != nullptr) {
       pending_draw_buffers_.emplace_back(static_cast<const void *>(t->wgpu_texture()), writable);
     }
   }
+  static const bool log_ssbo_use = getenv("WGPU_LOG_SSBOUSE") != nullptr;
   for (size_t i = 0; i < entries.size(); i++) {
     if (entries[i].buffer != nullptr && bindings[i].kind == WgslResourceBinding::SSBO) {
       const bool writable = bindings[i].buffer_type == WGPUBufferBindingType_Storage;
       pending_draw_buffers_.emplace_back(entries[i].buffer, writable);
-      if (getenv("WGPU_LOG_SSBOUSE") && strstr(shader->name_get().c_str(), "MAV") != nullptr) {
+      if (log_ssbo_use && strstr(shader->name_get().c_str(), "MAV") != nullptr) {
         fprintf(stderr,
                 "WGPU_SSBOUSE '%s' buf=%p w=%d res='%s'\n",
                 shader->name_get().c_str(),
@@ -2693,24 +2621,22 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
    * few resource sets thousands of times. Key = shader + resolved entries. The
    * cached group's refs keep every contained handle alive, so a matching key
    * can never alias a freed-and-reallocated handle. Keyed on the SHADER (not
-   * `bgl`): GetBindGroupLayout returns a fresh wrapper each call, but WebGPU
+   * the layout): GetBindGroupLayout returns a fresh wrapper each call, but WebGPU
    * only requires the bind group's layout to be GROUP-EQUIVALENT to the
    * pipeline's, and all layouts for one shader come from the same bindings. */
   uint64_t key = 1469598103934665603ull;
-  auto h64 = [&key](const void *p, size_t n) {
-    const uint8_t *b = static_cast<const uint8_t *>(p);
-    for (size_t i = 0; i < n; i++) {
-      key = (key ^ b[i]) * 1099511628211ull;
-    }
+  auto h64 = [&key](const uint64_t v) {
+    key = (key ^ v) * 0x9E3779B97F4A7C15ull;
+    key ^= key >> 32;
   };
-  h64(&shader->uid, sizeof(shader->uid));
+  h64(shader->uid);
   for (const WGPUBindGroupEntry &e : entries) {
-    h64(&e.binding, sizeof(e.binding));
-    h64(&e.buffer, sizeof(e.buffer));
-    h64(&e.offset, sizeof(e.offset));
-    h64(&e.size, sizeof(e.size));
-    h64(&e.textureView, sizeof(e.textureView));
-    h64(&e.sampler, sizeof(e.sampler));
+    h64(e.binding);
+    h64(uint64_t(uintptr_t(e.buffer)));
+    h64(e.offset);
+    h64(e.size);
+    h64(uint64_t(uintptr_t(e.textureView)));
+    h64(uint64_t(uintptr_t(e.sampler)));
   }
   static const bool cache_off = getenv("WGPU_BG_CACHE_OFF") != nullptr;
   auto it = cache_off ? bind_group_cache_.end() : bind_group_cache_.find(key);
@@ -2802,11 +2728,14 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
       }
     }
   }
+  WGPUBindGroupLayout bgl = render_pipe ? wgpuRenderPipelineGetBindGroupLayout(render_pipe, 0) :
+                                          wgpuComputePipelineGetBindGroupLayout(compute_pipe, 0);
   WGPUBindGroupDescriptor desc = {};
   desc.layout = bgl;
   desc.entryCount = entries.size();
   desc.entries = entries.empty() ? nullptr : entries.data();
   WGPUBindGroup bg = wgpuDeviceCreateBindGroup(device_, &desc);
+  wgpuBindGroupLayoutRelease(bgl);
   if (bg && !cache_off) {
     if (bind_group_cache_.size() >= 2048) {
       /* Evict the older half (LRU): clearing everything made hot groups rebuild in one burst and
