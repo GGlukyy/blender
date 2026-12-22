@@ -346,7 +346,9 @@ bool GHOST_SystemWeb::processTouchNav()
   }
   rest_dx += dx * dpr;
   rest_dy += dy * dpr;
-  rest_mag += mag;
+  /* H88: 1/64 of the JS unit (event deltas are whole numbers; whole units = 0.8% zoom steps, a slow
+   * pinch then changes the view only in every 5th frame). The zoom operators divide by 125 * 64. */
+  rest_mag += mag * 64.0f;
   const int32_t idx = int32_t(rest_dx), idy = int32_t(rest_dy), imag = int32_t(rest_mag);
   rest_dx -= float(idx);
   rest_dy -= float(idy);

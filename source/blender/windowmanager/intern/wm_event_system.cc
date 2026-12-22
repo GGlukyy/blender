@@ -35,6 +35,7 @@
 #include "BLI_math_vector_c.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_time.hh"
 #include "BLI_timer.hh"
 
 #include "BKE_context.hh"
@@ -4302,8 +4303,24 @@ void wm_event_do_handlers(bContext *C)
 
       {
         const bool is_consecutive = WM_event_consecutive_gesture_test(event);
+        bool is_same_gesture = event->type == win.event_queue_consecutive_gesture_type;
+#ifdef __EMSCRIPTEN__
+        /* H88: two fingers send pan and pinch in turns (GHOST_SystemWeb), that is ONE gesture. Otherwise
+         * "Auto Depth" navigation draws and reads the depth buffer for every single event. Lifted or
+         * resting fingers (a pause) end it. */
+        if (is_consecutive) {
+          static double last_time = 0.0;
+          const double now = BLI_time_now_seconds();
+          if (now - last_time > 0.25) {
+            win.event_queue_consecutive_gesture_type = EVENT_NONE;
+          }
+          last_time = now;
+          is_same_gesture |= ELEM(event->type, MOUSEPAN, MOUSEZOOM) &&
+                             ELEM(win.event_queue_consecutive_gesture_type, MOUSEPAN, MOUSEZOOM);
+        }
+#endif
         if (win.event_queue_consecutive_gesture_type != EVENT_NONE) {
-          if (event->type == win.event_queue_consecutive_gesture_type) {
+          if (is_same_gesture) {
             event->flag |= WM_EVENT_IS_CONSECUTIVE;
           }
           else if (is_consecutive || WM_event_consecutive_gesture_test_break(&win, event)) {

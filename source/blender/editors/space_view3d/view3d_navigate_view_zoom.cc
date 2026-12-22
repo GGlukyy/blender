@@ -363,12 +363,12 @@ static void viewzoom_apply_3d(ViewOpsData *vod,
 
 #ifdef __EMSCRIPTEN__
 /* T8 (web): every MOUSEZOOM on the web is a touch pinch (GHOST_SystemWeb has no other trackpad
- * source), sent as 125 * ln(finger distance ratio) like the macOS trackpad magnification.
+ * source), sent as 8000 * ln(finger distance ratio).
  * Scale the view distance by exactly that ratio (the content stays under the fingers) instead of
  * the dolly curve, whose speed depends on the cursor height in the region. */
 static void viewzoom_apply_touch_web(ViewOpsData *vod, const int magnify)
 {
-  float zfac = expf(-float(magnify) / 125.0f);
+  float zfac = expf(-float(magnify) / 8000.0f);
   const bool zoom_to_pos = (vod->viewops_flag & VIEWOPS_FLAG_ZOOM_TO_MOUSE) != 0;
   if ((vod->rv3d->persp == RV3D_CAMOB) &&
       (vod->rv3d->is_persp && ED_view3d_camera_lock_check(vod->v3d, vod->rv3d)) == 0)

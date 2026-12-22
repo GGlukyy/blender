@@ -305,15 +305,20 @@ static wmOperatorStatus viewdolly_invoke(bContext *C, wmOperator *op, const wmEv
     if (event->type == MOUSEZOOM) {
       /* Bypass Zoom invert flag for track pads (pass false always) */
 
+      int prev_xy[2] = {event->prev_xy[0], event->prev_xy[1]};
+#ifdef __EMSCRIPTEN__
+      /* H88 (web): a touch pinch comes in 1/64 units (see GHOST_SystemWeb). */
+      prev_xy[0] = event->xy[0] + (event->prev_xy[0] - event->xy[0]) / 64;
+#endif
       if (U.uiflag & USER_ZOOM_HORIZ) {
         vod->init.event_xy[0] = vod->prev.event_xy[0] = event->xy[0];
       }
       else {
         /* Set y move = x move as MOUSEZOOM uses only x axis to pass magnification value */
         vod->init.event_xy[1] = vod->prev.event_xy[1] = vod->init.event_xy[1] + event->xy[0] -
-                                                        event->prev_xy[0];
+                                                        prev_xy[0];
       }
-      viewdolly_apply(vod, event->prev_xy, (U.uiflag & USER_ZOOM_INVERT) == 0);
+      viewdolly_apply(vod, prev_xy, (U.uiflag & USER_ZOOM_INVERT) == 0);
 
       viewops_data_free(C, static_cast<ViewOpsData *>(op->customdata));
       op->customdata = nullptr;
