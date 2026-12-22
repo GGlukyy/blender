@@ -2275,7 +2275,9 @@ void wm_window_events_process(const bContext *C)
   /* Skip sleeping when simulating events so tests don't idle unnecessarily as simulated
    * events are typically generated from a timer that runs in the main loop. */
   if ((has_event == false) && (sleep_us != 0) && !(G.f & G_FLAG_EVENT_SIMULATE)) {
+#ifndef __EMSCRIPTEN__ /* The browser calls the main loop once per display frame, no need to wait here. */
     BLI_time_sleep_precise_us(sleep_us);
+#endif
   }
 }
 
