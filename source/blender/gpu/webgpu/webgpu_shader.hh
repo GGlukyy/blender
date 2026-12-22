@@ -82,6 +82,10 @@ class WebGPUShader : public Shader {
   std::string vertex_wgsl_;
   std::string fragment_wgsl_;
   std::string compute_wgsl_;
+  /* `override` ids (specialization constants) each stage declares. */
+  std::vector<int> vertex_overrides_;
+  std::vector<int> fragment_overrides_;
+  std::vector<int> compute_overrides_;
 
   /* Created from WGSL when a real WebGPU device is present (browser harness).
    * In degraded headless mode (no device) these stay null but the WGSL is still
@@ -154,9 +158,9 @@ class WebGPUShader : public Shader {
    * Called at first draw/dispatch (module accessors call it too). */
   void ensure_translated();
 
-  const std::string &vertex_wgsl() const { return vertex_wgsl_; }
-  const std::string &fragment_wgsl() const { return fragment_wgsl_; }
-  const std::string &compute_wgsl() const { return compute_wgsl_; }
+  const std::vector<int> &vertex_overrides() const { return vertex_overrides_; }
+  const std::vector<int> &fragment_overrides() const { return fragment_overrides_; }
+  const std::vector<int> &compute_overrides() const { return compute_overrides_; }
   /* Lazy: create the WGPUShaderModule on first use from the retained WGSL. Under
    * PROXY_TO_PTHREAD the shader finalizes on a thread without the device context,
    * so we defer module creation to draw/dispatch time (on the render worker where
@@ -204,7 +208,7 @@ class WebGPUShader : public Shader {
    * keys that don't match any override (a stage that never uses a constant has
    * no override for it). */
   uint64_t spec_hash() const;
-  void spec_entries(const std::string &wgsl, std::vector<WGPUConstantEntry> &out);
+  void spec_entries(const std::vector<int> &overrides, std::vector<WGPUConstantEntry> &out);
 
   /* location is the std140 byte offset into the push-constant block (assigned by
    * WebGPUShaderInterface). Writes into the CPU shadow + marks it dirty for the

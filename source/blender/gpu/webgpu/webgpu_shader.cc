@@ -6,6 +6,7 @@
  * \ingroup gpu
  */
 
+#include <algorithm>
 #include <cctype>
 #include <csetjmp>
 #include <cstdio>
@@ -1360,6 +1361,7 @@ WebGPUShader::~WebGPUShader()
 {
   /* The cached bind groups keep their buffers and textures alive. */
   WebGPUContext::clear_bind_group_cache_all_contexts();
+  WebGPUContext::free_shader_pipelines_all_contexts(uid);
   if (vertex_module_) {
     wgpuShaderModuleRelease(vertex_module_);
   }
@@ -1539,6 +1541,9 @@ WGPUShaderModule WebGPUShader::fragment_module()
   ensure_translated();
   if (fragment_module_ == nullptr && !fragment_wgsl_.empty()) {
     fragment_module_ = webgpu_module_from_wgsl(fragment_wgsl_);
+    if (fragment_module_ != nullptr) {
+      std::string().swap(fragment_wgsl_);
+    }
   }
   return fragment_module_;
 }
@@ -1548,6 +1553,9 @@ WGPUShaderModule WebGPUShader::compute_module()
   ensure_translated();
   if (compute_module_ == nullptr && !compute_wgsl_.empty()) {
     compute_module_ = webgpu_module_from_wgsl(compute_wgsl_);
+    if (compute_module_ != nullptr) {
+      std::string().swap(compute_wgsl_);
+    }
   }
   return compute_module_;
 }
@@ -1564,7 +1572,7 @@ uint64_t WebGPUShader::spec_hash() const
   return h;
 }
 
-void WebGPUShader::spec_entries(const std::string &wgsl, std::vector<WGPUConstantEntry> &out)
+void WebGPUShader::spec_entries(const std::vector<int> &overrides, std::vector<WGPUConstantEntry> &out)
 {
   const shader::SpecializationConstants &st = (!spec_state_.values.is_empty() || !constants) ?
                                                   spec_state_ :
@@ -1578,9 +1586,7 @@ void WebGPUShader::spec_entries(const std::string &wgsl, std::vector<WGPUConstan
   for (int i = 0; i < st.types.size(); i++) {
     /* Only override ids that survived into this stage's WGSL (unused spec
      * constants are stripped; Dawn errors on unmatched constant keys). */
-    char tag[24];
-    snprintf(tag, sizeof(tag), "@id(%d)", i);
-    if (wgsl.find(tag) == std::string::npos) {
+    if (std::find(overrides.begin(), overrides.end(), i) == overrides.end()) {
       continue;
     }
     WGPUConstantEntry e = {};
@@ -2177,6 +2183,13 @@ static void promote_texel_buffers(std::string &src)
   src.insert(ap + 2, decl);
 }
 
+static void parse_overrides(const std::string &wgsl, std::vector<int> &r_ids)
+{
+  for (size_t p = wgsl.find("@id("); p != std::string::npos; p = wgsl.find("@id(", p + 4)) {
+    r_ids.push_back(atoi(wgsl.c_str() + p + 4));
+  }
+}
+
 /* The interface lookups hash the resource name, too slow for every draw. */
 static void resolve_binding_slots(const ShaderInterface *iface,
                                   std::vector<WgslResourceBinding> &bindings)
@@ -2294,6 +2307,11 @@ void WebGPUShader::ensure_translated()
       }
     }
   }
+  /* Up to hundreds of KB per shader, not needed again. The vertex WGSL stays for vertex_module_depth_bias(). */
+  std::string().swap(vertex_src_);
+  std::string().swap(fragment_src_);
+  std::string().swap(geometry_src_);
+  std::string().swap(compute_src_);
   const bool translated = is_compute ? comp_ok : (vert_ok && frag_ok);
 
   /* Debug aid: WGPU_DUMP_WGSL_STDERR=<substring> dumps a shader's generated
@@ -2320,6 +2338,9 @@ void WebGPUShader::ensure_translated()
     frag_output_mask_ = parse_fragment_output_mask(fragment_wgsl_);
     wrap_bare_frag_depth(fragment_wgsl_);
     parse_vertex_inputs(vertex_wgsl_, vertex_inputs_);
+    parse_overrides(vertex_wgsl_, vertex_overrides_);
+    parse_overrides(fragment_wgsl_, fragment_overrides_);
+    parse_overrides(compute_wgsl_, compute_overrides_);
   }
 
 #ifdef __EMSCRIPTEN__

@@ -337,6 +337,30 @@ void WebGPUContext::clear_bind_group_cache_all_contexts()
   }
 }
 
+void WebGPUContext::free_shader_pipelines_all_contexts(const uint64_t shader_uid)
+{
+  for (WebGPUContext *ctx : g_all_contexts) {
+    for (auto it = ctx->render_pipelines_.begin(); it != ctx->render_pipelines_.end();) {
+      if (it->second.shader_uid == shader_uid) {
+        wgpuRenderPipelineRelease(it->second.pipeline);
+        it = ctx->render_pipelines_.erase(it);
+      }
+      else {
+        ++it;
+      }
+    }
+    for (auto it = ctx->compute_pipelines_.begin(); it != ctx->compute_pipelines_.end();) {
+      if (it->second.shader_uid == shader_uid) {
+        wgpuComputePipelineRelease(it->second.pipeline);
+        it = ctx->compute_pipelines_.erase(it);
+      }
+      else {
+        ++it;
+      }
+    }
+  }
+}
+
 }  // namespace blender::gpu
 
 void wgpu_scrub_buffer_all_contexts(WGPUBuffer buf)
@@ -450,13 +474,13 @@ WebGPUContext::~WebGPUContext()
     wgpuTextureRelease(capture_src_);
   }
   for (auto &kv : render_pipelines_) {
-    if (kv.second) {
-      wgpuRenderPipelineRelease(kv.second);
+    if (kv.second.pipeline) {
+      wgpuRenderPipelineRelease(kv.second.pipeline);
     }
   }
   for (auto &kv : compute_pipelines_) {
-    if (kv.second) {
-      wgpuComputePipelineRelease(kv.second);
+    if (kv.second.pipeline) {
+      wgpuComputePipelineRelease(kv.second.pipeline);
     }
   }
   free_resources();
@@ -1937,9 +1961,10 @@ void WebGPUContext::present_backbuffer(int w, int h)
       static double s_shadow_ms = 0.0;
       if (now_ms - s_shadow_ms > 2000.0) {
         s_shadow_ms = now_ms;
-        fprintf(stderr, "WGPU_SHADOW vbo=%.1fMB ibo=%.1fMB ssbo=%.1fMB ssbo_gpuonly=%.1fMB\n",
+        fprintf(stderr, "WGPU_SHADOW vbo=%.1fMB ibo=%.1fMB ssbo=%.1fMB ssbo_gpuonly=%.1fMB pool=%.1fMB pipelines=%zu\n",
                 g_shadow_vbo / 1048576.0, g_shadow_ibo / 1048576.0, g_shadow_ssbo / 1048576.0,
-                g_shadow_ssbo_gpuonly / 1048576.0);
+                g_shadow_ssbo_gpuonly / 1048576.0, g_pool_bytes / 1048576.0,
+                render_pipelines_.size() + compute_pipelines_.size());
       }
     }
 #ifdef __EMSCRIPTEN__

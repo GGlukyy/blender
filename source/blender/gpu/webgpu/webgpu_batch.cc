@@ -1146,8 +1146,8 @@ void WebGPUBatch::record_draw(int vertex_first,
     }
     /* Per-submit specialization-constant values as WGSL override entries. */
     std::vector<WGPUConstantEntry> vert_consts, frag_consts;
-    shader->spec_entries(shader->vertex_wgsl(), vert_consts);
-    shader->spec_entries(shader->fragment_wgsl(), frag_consts);
+    shader->spec_entries(shader->vertex_overrides(), vert_consts);
+    shader->spec_entries(shader->fragment_overrides(), frag_consts);
     if (expand_points || expand_indexed) {
       /* Wrapper overrides: @id(240/241) viewport px, @id(242) expand enable. */
       WGPUConstantEntry e = {};
@@ -1250,7 +1250,7 @@ void WebGPUBatch::record_draw(int vertex_first,
               shader->name_get().c_str());
       return;
     }
-    ctx->render_pipeline_put(key, pipeline);
+    ctx->render_pipeline_put(key, shader->uid, pipeline);
     fprintf(stderr,
             "WGPU_BATCH pipeline created shader='%s' colors=%d depth=%d vbos=%zu\n",
             shader->name_get().c_str(),
@@ -1921,8 +1921,8 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
       targets[i].blend = has_blend ? &blend_state : nullptr;
     }
     std::vector<WGPUConstantEntry> vert_consts, frag_consts;
-    shader->spec_entries(shader->vertex_wgsl(), vert_consts);
-    shader->spec_entries(shader->fragment_wgsl(), frag_consts);
+    shader->spec_entries(shader->vertex_overrides(), vert_consts);
+    shader->spec_entries(shader->fragment_overrides(), frag_consts);
     if (expand_points) {
       WGPUConstantEntry e = {};
       e.key = {"240", WGPU_STRLEN};
@@ -2004,7 +2004,7 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
       fflush(stderr);
       return;
     }
-    ctx->render_pipeline_put(key, pipeline);
+    ctx->render_pipeline_put(key, shader->uid, pipeline);
   }
 
   /* Bind group BEFORE opening the pass (lazy uploads must not land mid-pass). */

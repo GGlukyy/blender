@@ -278,7 +278,7 @@ class WebGPUBackend : public GPUBackend {
       d.compute.module = sh->compute_module();
       d.compute.entryPoint = {"main", WGPU_STRLEN};
       std::vector<WGPUConstantEntry> spec_consts;
-      sh->spec_entries(sh->compute_wgsl(), spec_consts);
+      sh->spec_entries(sh->compute_overrides(), spec_consts);
       d.compute.constantCount = spec_consts.size();
       d.compute.constants = spec_consts.empty() ? nullptr : spec_consts.data();
       step("create_compute_pipeline");
@@ -293,7 +293,7 @@ class WebGPUBackend : public GPUBackend {
       if (pipe == nullptr) {
         return;
       }
-      ctx->compute_pipeline_put(key, pipe);
+      ctx->compute_pipeline_put(key, sh->uid, pipe);
     }
     /* Build the bind group BEFORE opening the compute pass: assembly can record
      * copies/uploads (snapshot_for_sampling, lazy uploads) that must land
@@ -654,7 +654,7 @@ class WebGPUBackend : public GPUBackend {
       d.compute.module = sh->compute_module();
       d.compute.entryPoint = {"main", WGPU_STRLEN};
       std::vector<WGPUConstantEntry> spec_consts;
-      sh->spec_entries(sh->compute_wgsl(), spec_consts);
+      sh->spec_entries(sh->compute_overrides(), spec_consts);
       d.compute.constantCount = spec_consts.size();
       d.compute.constants = spec_consts.empty() ? nullptr : spec_consts.data();
       pipe = wgpuDeviceCreateComputePipeline(ctx->device(), &d);
@@ -667,7 +667,7 @@ class WebGPUBackend : public GPUBackend {
       if (pipe == nullptr) {
         return;
       }
-      ctx->compute_pipeline_put(key, pipe);
+      ctx->compute_pipeline_put(key, sh->uid, pipe);
     }
     WGPUBuffer ind = static_cast<WebGPUStorageBuf *>(indirect_buf)->buffer();
     if (ind == nullptr) {

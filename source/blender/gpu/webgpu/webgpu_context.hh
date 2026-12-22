@@ -170,8 +170,12 @@ class WebGPUContext : public Context {
   WebGPUTexture *bound_image_[WEBGPU_MAX_IMAGE] = {};
 
   /* Render-pipeline cache keyed by (shader, vertex/format/prim/target) hash. */
-  std::unordered_map<uint64_t, WGPURenderPipeline> render_pipelines_;
-  std::unordered_map<uint64_t, WGPUComputePipeline> compute_pipelines_;
+  template<typename T> struct CachedPipeline {
+    T pipeline = nullptr;
+    uint64_t shader_uid = 0;
+  };
+  std::unordered_map<uint64_t, CachedPipeline<WGPURenderPipeline>> render_pipelines_;
+  std::unordered_map<uint64_t, CachedPipeline<WGPUComputePipeline>> compute_pipelines_;
 
   WGPUSampler default_sampler_ = nullptr;
   WGPUSampler nearest_sampler_ = nullptr;
@@ -754,15 +758,23 @@ class WebGPUContext : public Context {
   WGPURenderPipeline render_pipeline_get(uint64_t key) const
   {
     auto it = render_pipelines_.find(key);
-    return it == render_pipelines_.end() ? nullptr : it->second;
+    return it == render_pipelines_.end() ? nullptr : it->second.pipeline;
   }
-  void render_pipeline_put(uint64_t key, WGPURenderPipeline p) { render_pipelines_[key] = p; }
+  void render_pipeline_put(uint64_t key, uint64_t shader_uid, WGPURenderPipeline p)
+  {
+    render_pipelines_[key] = {p, shader_uid};
+  }
   WGPUComputePipeline compute_pipeline_get(uint64_t key) const
   {
     auto it = compute_pipelines_.find(key);
-    return it == compute_pipelines_.end() ? nullptr : it->second;
+    return it == compute_pipelines_.end() ? nullptr : it->second.pipeline;
   }
-  void compute_pipeline_put(uint64_t key, WGPUComputePipeline p) { compute_pipelines_[key] = p; }
+  void compute_pipeline_put(uint64_t key, uint64_t shader_uid, WGPUComputePipeline p)
+  {
+    compute_pipelines_[key] = {p, shader_uid};
+  }
+  /* A deleted shader: nothing can ask for its pipelines again (recorded commands keep their own reference). */
+  static void free_shader_pipelines_all_contexts(uint64_t shader_uid);
 };
 
 /* Monotonic content-generation counter for vertex/index buffers (cache invalidation). */
