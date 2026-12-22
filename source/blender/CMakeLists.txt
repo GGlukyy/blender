@@ -112,9 +112,11 @@ set(SRC_DNA_OTHER_INC
 
 if(EMSCRIPTEN)
   # P4 (web): JS based C++ exceptions turn every call with a destructor around it into a
-  # wasm -> JS -> wasm `invoke_*` trampoline (~19% of the CPU time of a window redraw). Blender code
-  # doesn't unwind: skip the landing pads, files that really catch or throw keep them (see below).
-  add_compile_options(-fignore-exceptions)
+  # wasm -> JS -> wasm `invoke_*` trampoline (~19% of the CPU time of a window redraw). Most of
+  # Blender's code never unwinds: skip the landing pads. Files that catch or throw, or use a library
+  # that does, turn them on again at the end of this file. It must be this emcc setting (the last
+  # one wins): `-fignore-exceptions` can't be undone, the catch blocks silently disappear.
+  add_compile_options(-sDISABLE_EXCEPTION_CATCHING=1)
 endif()
 
 add_subdirectory(datatoc)
@@ -195,21 +197,31 @@ if(EMSCRIPTEN)
   foreach(file ${web_files})
     file(RELATIVE_PATH rel ${CMAKE_CURRENT_SOURCE_DIR} ${file})
     set(keep FALSE)
-    if(rel MATCHES "^(io|asset_system|imbuf/opencolorio|imbuf/intern/o|gpu/shader_tool)/")
+    if(rel MATCHES "^(io|asset_system|imbuf/opencolorio|imbuf/intern/o[a-z]+|gpu/shader_tool)/")
       set(keep TRUE)
     else()
-      file(STRINGS ${file} hits REGEX "catch \\((const |[.][.][.]|[a-zA-Z_]+::)|throw( [a-z]+::|;)")
+      file(STRINGS ${file} hits REGEX "catch *[(]|(^|[^a-z_])throw( |;)|include [<\"](openvdb|pxr|Alembic|OpenEXR|Imf|OpenColorIO|OpenImageIO)|openvdb[.]hh")
       if(hits)
         set(keep TRUE)
       endif()
     endif()
-    if(keep)
-      # The directory whose CMakeLists.txt builds the file.
-      get_filename_component(dir ${file} DIRECTORY)
-      while(NOT dir IN_LIST web_dirs AND NOT dir STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-        get_filename_component(dir ${dir} DIRECTORY)
-      endwhile()
-      set_source_files_properties(${file} DIRECTORY ${dir} PROPERTIES COMPILE_OPTIONS -fexceptions)
+    if(NOT keep)
+      continue()
+    endif()
+    # The directory whose CMakeLists.txt builds the file.
+    get_filename_component(dir ${file} DIRECTORY)
+    while(NOT dir IN_LIST web_dirs AND NOT dir STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+      get_filename_component(dir ${dir} DIRECTORY)
+    endwhile()
+    set_property(
+      SOURCE ${file} DIRECTORY ${dir} APPEND PROPERTY
+      COMPILE_OPTIONS -sDISABLE_EXCEPTION_CATCHING=0
+    )
+  endforeach()
+  # A precompiled header must be built with the same setting as its files.
+  foreach(target bf_freestyle bf_io_usd)
+    if(TARGET ${target})
+      target_compile_options(${target} PRIVATE -sDISABLE_EXCEPTION_CATCHING=0)
     endif()
   endforeach()
 endif()
