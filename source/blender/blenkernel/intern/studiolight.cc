@@ -950,6 +950,12 @@ void BKE_studiolight_ensure_flag(StudioLight *sl, int flag)
   if (flag & STUDIOLIGHT_MATCAP_SPECULAR_GPUTEXTURE) {
     studiolight_create_matcap_specular_gputexture(sl);
   }
+#ifdef __EMSCRIPTEN__
+  if ((flag & STUDIOLIGHT_EQUIRECT_RADIANCE_GPUTEXTURE) && !(sl->flag & STUDIOLIGHT_TYPE_MATCAP)) {
+    /* The float image (16 bytes per pixel) is only read for the upload above and for icons, which load it again. */
+    studiolight_free_image_buffers(sl);
+  }
+#endif
 }
 
 /*
