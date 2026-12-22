@@ -2140,7 +2140,12 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
         /* Entering window, update cursor/tablet state & modifiers.
          * (ghost sends win-activate *after* the mouse-click in window!). */
         wm_window_update_eventstate_modifiers(wm, win, event_time_ms);
+#ifndef __EMSCRIPTEN__
+        /* The browser window never gets an activate event, so this runs for every button. The live
+         * cursor is ahead of the queue: a press got the position of the newest move, up to one frame
+         * after it, and a fast Pencil stroke started too late. GHOST_SystemWeb sends a move first. */
         wm_window_update_eventstate(win);
+#endif
       }
 
       wm_event_add_ghostevent(wm, win, type, data, event_time_ms);

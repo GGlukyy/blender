@@ -417,6 +417,8 @@ bool GHOST_SystemWeb::handleMouse(int event_type, const EmscriptenMouseEvent *e)
 
   switch (event_type) {
     case EMSCRIPTEN_EVENT_MOUSEMOVE:
+      sent_x_ = cursor_x_;
+      sent_y_ = cursor_y_;
       pushEvent(std::unique_ptr<const GHOST_IEvent>(new GHOST_EventCursor(
           t, GHOST_kEventCursorMove, window_, cursor_x_, cursor_y_, web_tablet_data(e))));
       return true;
@@ -427,6 +429,13 @@ bool GHOST_SystemWeb::handleMouse(int event_type, const EmscriptenMouseEvent *e)
                                                 GHOST_kButtonMaskRight;
       const bool down = (event_type == EMSCRIPTEN_EVENT_MOUSEDOWN);
       buttons_.set(button, down);
+      if (cursor_x_ != sent_x_ || cursor_y_ != sent_y_) {
+        /* A click without a move before it (trackpad tap after switching windows). */
+        sent_x_ = cursor_x_;
+        sent_y_ = cursor_y_;
+        pushEvent(std::make_unique<GHOST_EventCursor>(
+            t, GHOST_kEventCursorMove, window_, cursor_x_, cursor_y_, web_tablet_data(e)));
+      }
       pushEvent(std::unique_ptr<const GHOST_IEvent>(new GHOST_EventButton(t,
                                       down ? GHOST_kEventButtonDown : GHOST_kEventButtonUp,
                                       window_,

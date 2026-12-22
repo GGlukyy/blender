@@ -21,6 +21,7 @@ class GHOST_SystemWeb : public GHOST_System {
  private:
   GHOST_WindowWeb *window_ = nullptr;
   int32_t cursor_x_ = 0, cursor_y_ = 0;
+  int32_t sent_x_ = -1, sent_y_ = -1; /* Position of the last cursor event pushed. */
   GHOST_Buttons buttons_;
   GHOST_ModifierKeys modifiers_;
   uint32_t canvas_w_ = 1280, canvas_h_ = 720;
