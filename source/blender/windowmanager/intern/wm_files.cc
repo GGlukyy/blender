@@ -4239,7 +4239,7 @@ static void save_set_filepath(bContext *C, wmOperator *op)
 
 static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op);
 #ifdef __EMSCRIPTEN__
-#  define WEB_AUTOSAVE_FILE "/opfs/home/_autosave.blend"
+#  define WEB_AUTOSAVE_PREFIX "/opfs/home/_autosave" /* + "_2" etc. for the 2nd tab */
 static bool wm_save_mainfile_check(bContext *C, wmOperator *op);
 #endif
 
@@ -4461,7 +4461,7 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
 #ifdef __EMSCRIPTEN__
   /* The page's own autosave (main.js): a recovery file like #WM_autosave_write, so that
    * WM_OT_recover_auto_save brings back the original file path. */
-  if (use_save_as_copy && STREQ(filepath, WEB_AUTOSAVE_FILE)) {
+  if (use_save_as_copy && STRPREFIX(filepath, WEB_AUTOSAVE_PREFIX)) {
     fileflags |= G_FILE_RECOVER_WRITE;
     /* Painted and generated images are not saved anywhere else yet. */
     ED_image_internal_autosave_flush(bmain);
