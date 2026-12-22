@@ -181,6 +181,12 @@ void VolumeModule::end_sync()
     extinction_tx_.previous().free();
     integrated_scatter_tx_.free();
     integrated_transmit_tx_.free();
+    hit_depth_tx_.free();
+    hit_count_tx_.free();
+    front_depth_tx_.free();
+    occupancy_buf_.resize(4);
+    hit_count_buf_.resize(4);
+    volume_prop_buf_.resize(4);
 
     /* Update references for bindings. */
     result.scattering_tx_ = dummy_scatter_tx_;
