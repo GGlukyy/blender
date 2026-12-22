@@ -38,7 +38,12 @@ class WebGPUStorageBuf : public StorageBuf {
   bool dirty_ = false;
   bool cpu_written_ = false; /* G3: update() ran at least once (else the shadow is only zeros/clears) */
 
-  /** Ensure the CPU shadow (data_) exists; create GPU buffer if a device is up. */
+  /** Last clear(), stands in for the shadow when read() cannot map. */
+  uint32_t clear_value_ = 0;
+
+  /** Allocate the CPU shadow (data_). Buffers that only the GPU writes have none. */
+  void ensure_shadow();
+  /** Create the GPU buffer if a device is up. */
   void ensure_buffer();
   /* Swap in a fresh WGPUBuffer for whole-buffer rewrites mid-pass (see impl). */
   bool cow_if_pass_open(WebGPUContext *ctx);

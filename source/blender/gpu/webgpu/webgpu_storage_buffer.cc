@@ -6,8 +6,10 @@
  * \ingroup gpu
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "MEM_guardedalloc.h"
 
@@ -51,19 +53,23 @@ WebGPUStorageBuf::~WebGPUStorageBuf()
   MEM_SAFE_DELETE_VOID(data_);
 }
 
-void WebGPUStorageBuf::ensure_buffer()
+void WebGPUStorageBuf::ensure_shadow()
 {
   if (data_ == nullptr) {
     data_ = MEM_new_zeroed(alloc_size_, "WebGPUStorageBuf");
     g_shadow_ssbo += (long long)alloc_size_;
     g_shadow_ssbo_gpuonly += (long long)alloc_size_;
   }
+}
+
+void WebGPUStorageBuf::ensure_buffer()
+{
   if (buffer_ != nullptr) {
     return;
   }
   WebGPUContext *ctx = webgpu_context_get();
   if (ctx == nullptr || ctx->device() == nullptr) {
-    /* No device yet (e.g. headless node). Stay CPU-only; created lazily later. */
+    /* No device yet (e.g. headless node). Created lazily later. */
     return;
   }
   WGPUBufferDescriptor desc = {};
@@ -73,8 +79,8 @@ void WebGPUStorageBuf::ensure_buffer()
   desc.mappedAtCreation = false;
   buffer_ = wgpuDeviceCreateBuffer(ctx->device(), &desc);
   /* Upload whatever the CPU shadow currently holds (fresh buffer — a queued
-   * write cannot affect recorded work, no flush needed). */
-  if (buffer_) {
+   * write cannot affect recorded work, no flush needed). No shadow: a new buffer is all zeros. */
+  if (buffer_ && data_) {
     wgpu_counted_write(ctx->queue(), buffer_, 0, data_, alloc_size_);
   }
 }
@@ -108,8 +114,9 @@ void WebGPUStorageBuf::update(const void *data)
   if (size_in_bytes_ > (size_t(1) << 31)) {
     return;
   }
+  ensure_shadow();
   ensure_buffer();
-  if (data && data_) {
+  if (data) {
     /* NOTE: no unchanged-data early-out here — storage buffers can be
      * GPU-written (compute) after our upload, so the CPU shadow matching the
      * new data does NOT mean the GPU copy does. */
@@ -161,18 +168,30 @@ void WebGPUStorageBuf::unbind()
 void WebGPUStorageBuf::clear(uint32_t clear_value)
 {
   ensure_buffer();
+  clear_value_ = clear_value;
+  WebGPUContext *ctx = webgpu_context_get();
+  const bool use_gpu = buffer_ && ctx && ctx->queue();
+  if (!use_gpu) {
+    ensure_shadow();
+    dirty_ = true;
+  }
   if (data_) {
     /* Fill the CPU shadow with the repeated 32-bit clear value. */
-    uint32_t *words = static_cast<uint32_t *>(data_);
-    const size_t word_count = alloc_size_ / sizeof(uint32_t);
-    for (size_t i = 0; i < word_count; i++) {
-      words[i] = clear_value;
-    }
+    std::fill_n(static_cast<uint32_t *>(data_), alloc_size_ / sizeof(uint32_t), clear_value);
   }
-  WebGPUContext *ctx = webgpu_context_get();
-  if (buffer_ && ctx && ctx->queue()) {
-    cow_if_pass_open(ctx);
-    wgpu_counted_write(ctx->queue(), buffer_, 0, data_, alloc_size_);
+  if (!use_gpu) {
+    return;
+  }
+  dirty_ = false;
+  if (clear_value == 0) {
+    /* Recorded in order with the draws and dispatches, no copy of the buffer needed. */
+    wgpuCommandEncoderClearBuffer(ctx->ensure_encoder(), buffer_, 0, alloc_size_);
+    return;
+  }
+  cow_if_pass_open(ctx);
+  const std::vector<uint32_t> chunk(std::min(alloc_size_, size_t(1) << 20) / sizeof(uint32_t), clear_value);
+  for (size_t ofs = 0; ofs < alloc_size_; ofs += chunk.size() * sizeof(uint32_t)) {
+    wgpu_counted_write(ctx->queue(), buffer_, ofs, chunk.data(), std::min(alloc_size_ - ofs, chunk.size() * sizeof(uint32_t)));
   }
 }
 
@@ -233,6 +252,10 @@ void WebGPUStorageBuf::read(void *data)
   /* Fallback: last host-written contents. */
   if (data_) {
     memcpy(data, data_, size_in_bytes_);
+  }
+  else {
+    const std::vector<uint32_t> words(alloc_size_ / sizeof(uint32_t), clear_value_);
+    memcpy(data, words.data(), size_in_bytes_);
   }
 }
 
