@@ -434,7 +434,7 @@ bool ZstdWriteWrap::write(const void *buf, const size_t buf_len)
 #ifdef __EMSCRIPTEN__
   /* Worker threads cannot progress while the main thread blocks joining them
    * (browser main thread) — compress inline instead of using the task pool. */
-  compress_task_run(nullptr, frame_p);
+  compress_task_run(pool, frame_p);
 #else
   BLI_task_pool_push(pool, compress_task_run, frame_p, false, nullptr);
 #endif
@@ -823,22 +823,29 @@ static void write_bhead(WriteData *wd, const BHead &bhead)
  * This bit is used to mark address ids that are generated for pointers during undo (when writing
  * undo steps, most addresses are used as-is).
  */
-constexpr uint64_t generated_address_id_on_undo_flag = uint64_t(1) << 63;
-/** Mask to remove bits form the generated hash values used as stable addresses. */
-constexpr uint64_t generated_address_id_mask = generated_address_id_on_undo_flag;
+constexpr bool address_ids_are_32bit = sizeof(void *) == 4;
+/* 32 bit builds (web): ids are stored in 32 bit pointers, so bit 63 would be lost. Real addresses are never odd and
+ * generated ids have their 4 lowest bits cleared, so the lowest bit is free. */
+constexpr uint64_t generated_address_id_on_undo_flag = address_ids_are_32bit ? uint64_t(1) :
+                                                                               uint64_t(1) << 63;
+/** Mask to remove bits form the generated hash values used as stable addresses. For 32 bit builds this also drops the
+ * bits that don't fit into a pointer, so that the uniqueness check in #get_next_stable_address_id sees the written value. */
+constexpr uint64_t generated_address_id_mask = address_ids_are_32bit ?
+                                                   ~uint64_t(0xffffffff) | uint64_t(1) :
+                                                   generated_address_id_on_undo_flag;
 
 static uint64_t stable_id_from_hint(const uint64_t hint)
 {
   /* Add a stride. This is not strictly necessary but may help with debugging later on because it's
    * easier to identify bad ids. */
   uint64_t stable_id = hint << 4;
+  /* Remove the first bits, which are reserved for certain types of generated values (like
+   * actual stable ids used in some cases when writing undo steps). */
+  stable_id &= ~generated_address_id_mask;
   if (stable_id == 0) {
     /* Null values are reserved for nullptr. */
     stable_id = (1 << 4);
   }
-  /* Remove the first bits, which are reserved for certain types of generated values (like
-   * actual stable ids used in some cases when writing undo steps). */
-  stable_id &= ~generated_address_id_mask;
   return stable_id;
 }
 
