@@ -110,6 +110,13 @@ set(SRC_DNA_OTHER_INC
   ${CMAKE_CURRENT_SOURCE_DIR}/makesdna/DNA_vec_defaults.h
 )
 
+if(EMSCRIPTEN)
+  # P4 (web): JS based C++ exceptions turn every call with a destructor around it into a
+  # wasm -> JS -> wasm `invoke_*` trampoline (~19% of the CPU time of a window redraw). Blender code
+  # doesn't unwind: skip the landing pads, files that really catch or throw keep them (see below).
+  add_compile_options(-fignore-exceptions)
+endif()
+
 add_subdirectory(datatoc)
 add_subdirectory(gpu/shader_tool)
 add_subdirectory(editors)
@@ -171,4 +178,38 @@ endif()
 
 if(WITH_CPU_CHECK)
   add_subdirectory(cpucheck)
+endif()
+
+if(EMSCRIPTEN)
+  function(web_subdirs dir result)
+    get_property(subs DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
+    set(all ${dir})
+    foreach(sub ${subs})
+      web_subdirs(${sub} deeper)
+      list(APPEND all ${deeper})
+    endforeach()
+    set(${result} ${all} PARENT_SCOPE)
+  endfunction()
+  web_subdirs(${CMAKE_CURRENT_SOURCE_DIR} web_dirs)
+  file(GLOB_RECURSE web_files *.cc *.cpp)
+  foreach(file ${web_files})
+    file(RELATIVE_PATH rel ${CMAKE_CURRENT_SOURCE_DIR} ${file})
+    set(keep FALSE)
+    if(rel MATCHES "^(io|asset_system|imbuf/opencolorio|imbuf/intern/o|gpu/shader_tool)/")
+      set(keep TRUE)
+    else()
+      file(STRINGS ${file} hits REGEX "catch \\((const |[.][.][.]|[a-zA-Z_]+::)|throw( [a-z]+::|;)")
+      if(hits)
+        set(keep TRUE)
+      endif()
+    endif()
+    if(keep)
+      # The directory whose CMakeLists.txt builds the file.
+      get_filename_component(dir ${file} DIRECTORY)
+      while(NOT dir IN_LIST web_dirs AND NOT dir STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        get_filename_component(dir ${dir} DIRECTORY)
+      endwhile()
+      set_source_files_properties(${file} DIRECTORY ${dir} PROPERTIES COMPILE_OPTIONS -fexceptions)
+    endif()
+  endforeach()
 endif()
