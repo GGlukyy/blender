@@ -756,7 +756,7 @@ class USERPREF_PT_system_display_graphics(SystemPanel, CenterAlignMixIn, Panel):
     @classmethod
     def poll(cls, _context):
         import platform
-        return platform.system() != "Darwin"
+        return platform.system() not in {"Darwin", "Emscripten"}  # Web: WebGPU only.
 
     def draw_centered(self, context, layout):
         prefs = context.preferences
