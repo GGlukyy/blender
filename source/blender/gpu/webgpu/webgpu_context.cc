@@ -679,6 +679,9 @@ void WebGPUContext::render_pass_end()
 double g_stat_api_ms = 0.0;
 int g_stat_api_depth = 0;
 bool g_perf_enabled = getenv("WGPU_PERF") != nullptr;
+bool g_api_timer_enabled = getenv("WGPU_TRACK") != nullptr;
+/** Print WGPU_STATS for every slow frame (tests); otherwise at most once a second. */
+static const bool g_stats_all_enabled = getenv("WGPU_STATS") != nullptr;
 extern int g_stat_imm_buffers;
 extern long long g_stat_imm_bytes;
 int g_stat_submits = 0;
@@ -1715,11 +1718,15 @@ void WebGPUContext::present_backbuffer(int w, int h)
 {
   wgpu_hb_phase(WGPU_PH_PRESENT);
   g_wgpu_hb[1].fetch_add(1, std::memory_order_relaxed);
-  /* G7: dlmalloc's mallinfo() walks every heap chunk; the heartbeat only needs it a few times a second. */
-  static double s_hb_mallinfo_ms = -1e9;
-  if (emscripten_get_now() - s_hb_mallinfo_ms > 500.0) {
-    s_hb_mallinfo_ms = emscripten_get_now();
-    g_wgpu_hb[4].store(uint32_t(mallinfo().uordblks), std::memory_order_relaxed);
+  /* G7: dlmalloc's mallinfo() walks every heap chunk; once a second is enough for the heartbeat
+   * and the perf sample below (they share it). */
+  static double s_mallinfo_ms = -1e9;
+  static double s_heap_used_mb = 0.0;
+  if (emscripten_get_now() - s_mallinfo_ms > 1000.0) {
+    s_mallinfo_ms = emscripten_get_now();
+    const struct mallinfo mi = mallinfo();
+    g_wgpu_hb[4].store(uint32_t(mi.uordblks), std::memory_order_relaxed);
+    s_heap_used_mb = double(mi.uordblks + mi.hblkhd) / 1048576.0;
   }
   if (device_ == nullptr) {
     return;
@@ -1884,13 +1891,21 @@ void WebGPUContext::present_backbuffer(int w, int h)
         wgpu_perf_post(s_frame, s_acc_ms / s_acc_n, s_max_ms, g_stat_submits, g_stat_passes,
                        g_stat_bindgroups, g_stat_tex_count, int(g_stat_tex_bytes / (1024 * 1024)),
                        s_acc_api / s_acc_n, g_stat_imm_buffers, int(g_stat_imm_bytes / 1024),
-                       [] { const struct mallinfo mi = mallinfo(); return double(mi.uordblks + mi.hblkhd) / 1048576.0; }());
+                       s_heap_used_mb);
         s_acc_ms = s_max_ms = s_acc_api = 0.0;
         s_acc_n = 0;
       }
     }
 #endif
-    if (s_frame <= 8 || (s_frame % (g_perf_enabled ? 20 : 60)) == 0 || frame_ms > 25.0) {
+    /* A line here is a message to the main thread. On the iPad nearly every frame is "slow", so
+     * without WGPU_STATS slow frames print at most once a second (P14). */
+    static double s_stats_ms = -1e9;
+    const bool stats_print = g_stats_all_enabled ?
+                                 ((s_frame % 20) == 0 || frame_ms > 25.0) :
+                                 (now_ms - s_stats_ms >= 1000.0 &&
+                                  ((s_frame % 60) == 0 || frame_ms > 25.0));
+    if (s_frame <= 8 || stats_print) {
+      s_stats_ms = now_ms;
       fprintf(stderr,
               "WGPU_STATS frame=%d dt=%.1fms submits=%d passes=%d bindgroups=%d bg_hits=%d "
               "guard_flushes=%d fb_switches=%d tex=%d/%lldMB writes=%lld/%lldKB big=%lld bg_purged=%lld pin_mb=%lld\n",

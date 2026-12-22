@@ -509,6 +509,11 @@ int main(int argc,
               return orig.apply(this, arguments);
             };
           };
+          /* P7: the counters below wrap every buffer / texture / bind group / view / write call, so they
+           * are installed only for telemetry (WGPU_TRACK, ?tel=1 or ?perf=1). The queue depth
+           * (submits / completed) stays when the backpressure needs it (WGPU_BP). */
+          const gtrack_on = $4;
+          if (gtrack_on) {
           const gcb = gdev.createBuffer.bind(gdev), gct = gdev.createTexture.bind(gdev);
           /* IPAD_CRASH H1-A: creations per label/usage ("hist": count, hbytes: bytes). */
           gst.hist = {}; gst.hbytes = {}; gst.thist = {};
@@ -537,15 +542,19 @@ int main(int argc,
             const gcv = GPUTexture.prototype.createView;
             GPUTexture.prototype.createView = function () { gst.view_new++; return gcv.apply(this, arguments); };
           }
-          /* T2: queue depth (submits - completed), CPU->GPU copy volume, mapAsync volume, pipelines. */
-          {
-            const qp = GPUQueue.prototype, qsub = qp.submit, qwb = qp.writeBuffer, qwt = qp.writeTexture;
+          }
+          if (gtrack_on || $5) {
+            const qp = GPUQueue.prototype, qsub = qp.submit;
             qp.submit = function () {
               gst.submits++;
               const r = qsub.apply(this, arguments);
               this.onSubmittedWorkDone().then(() => { gst.completed++; });
               return r;
             };
+          }
+          /* T2: queue depth (submits - completed), CPU->GPU copy volume, mapAsync volume, pipelines. */
+          if (gtrack_on) {
+            const qp = GPUQueue.prototype, qwb = qp.writeBuffer, qwt = qp.writeTexture;
             qp.writeBuffer = function (b, o, d, dofs, sz) {
               gwbytes += d.byteLength === undefined ? 0 : (sz !== undefined ? sz * (d.BYTES_PER_ELEMENT || 1) : d.byteLength);
               return qwb.apply(this, arguments);
@@ -556,15 +565,15 @@ int main(int argc,
             for (const fn of ["createRenderPipeline", "createComputePipeline", "createRenderPipelineAsync", "createComputePipelineAsync"]) {
               const o = gdev[fn].bind(gdev); gdev[fn] = (d) => { gst.pipelines_created++; return o(d); };
             }
+            setInterval(() => {
+              const t = performance.now();
+              gdev.queue.onSubmittedWorkDone().then(() => {
+                gst.lag_ms = Math.round(performance.now() - t);
+                if (gst.lag_ms > gst.lag_max) gst.lag_max = gst.lag_ms;
+                gpost(false);
+              });
+            }, 2000);
           }
-          setInterval(() => {
-            const t = performance.now();
-            gdev.queue.onSubmittedWorkDone().then(() => {
-              gst.lag_ms = Math.round(performance.now() - t);
-              if (gst.lag_ms > gst.lag_max) gst.lag_max = gst.lag_ms;
-              gpost(false);
-            });
-          }, 2000);
           if ($3) {
             /* WGPU_DESTROYLOG=1 (debug): report every bind group / vertex / index buffer use of a
              * buffer that was already destroy()ed (it would invalidate the whole submit). */
@@ -590,8 +599,8 @@ int main(int argc,
               const o = P[fn]; P[fn] = function () { if (arguments[idx]) gwhine(fn, arguments[idx]); return o.apply(this, arguments); };
             }
           }
-          if (typeof GPUBuffer !== "undefined") gdestroy("buf", GPUBuffer.prototype);
-          if (typeof GPUTexture !== "undefined") gdestroy("tex", GPUTexture.prototype);
+          if (gtrack_on && typeof GPUBuffer !== "undefined") gdestroy("buf", GPUBuffer.prototype);
+          if (gtrack_on && typeof GPUTexture !== "undefined") gdestroy("tex", GPUTexture.prototype);
           /* B3d: lost reason "destroyed" means someone called device.destroy() (our code, e.g.
            * emwgpuDeviceDestroy on the last wgpuDeviceRelease) or WebKit did it itself. Keep the
            * caller's stack so the telemetry tells the two apart. */
@@ -616,7 +625,8 @@ int main(int argc,
           if (e !== "unwind") console.error("pthread WebGPU device acquire failed:", e);
         }
       })();
-    }, cap_buf, cap_ssbo, cap_stage, getenv("WGPU_DESTROYLOG") != nullptr);
+    }, cap_buf, cap_ssbo, cap_stage, getenv("WGPU_DESTROYLOG") != nullptr,
+       getenv("WGPU_TRACK") != nullptr, getenv("WGPU_BP") != nullptr);
     emscripten_exit_with_live_runtime();
     return 0;
   }
