@@ -136,6 +136,12 @@ enum GPUDepthTest {
   GPU_DEPTH_EQUAL,
   GPU_DEPTH_GREATER,
   GPU_DEPTH_GREATER_EQUAL,
+  /**
+   * WebGPU only: "same surface as the depth pre-pass" for a reversed depth buffer, without relying on both vertex
+   * shaders giving bit-identical depth (WebKit/Metal does not guarantee it even with `invariant`).
+   * Greater-equal with the vertices moved towards the viewer by about one float rounding step.
+   */
+  GPU_DEPTH_EQUAL_REVERSE_Z_BIAS,
 };
 
 enum GPUStencilTest {

@@ -1362,6 +1362,9 @@ WebGPUShader::~WebGPUShader()
   if (vertex_module_) {
     wgpuShaderModuleRelease(vertex_module_);
   }
+  if (vertex_module_depth_bias_) {
+    wgpuShaderModuleRelease(vertex_module_depth_bias_);
+  }
   if (fragment_module_) {
     wgpuShaderModuleRelease(fragment_module_);
   }
@@ -1466,6 +1469,68 @@ WGPUShaderModule WebGPUShader::vertex_module()
     vertex_module_ = webgpu_module_from_wgsl(vertex_wgsl_);
   }
   return vertex_module_;
+}
+
+/* Adds `code` after the clip-space depth remap that #ShaderCreateInfo wrapper `main` ends with. Done on the WGSL so that
+ * the shader cache keys stay the same. `$` in `code` is the name of the gl_PerVertex variable. */
+static bool wgsl_depth_remap_append(std::string &wgsl, const char *code)
+{
+  const size_t mid = wgsl.find(".gl_Position.w) * 0.5f);");
+  const size_t line = (mid == std::string::npos) ? mid : wgsl.rfind('\n', mid);
+  const size_t dot = (line == std::string::npos) ? line : wgsl.find(".gl_Position.z = ((", line);
+  if (dot == std::string::npos || dot > mid) {
+    return false;
+  }
+  const std::string var = wgsl.substr(wgsl.find_first_not_of(" \n", line), dot - wgsl.find_first_not_of(" \n", line));
+  std::string insert;
+  for (const char *c = code; *c; c++) {
+    if (*c == '$') {
+      insert += var;
+    }
+    else {
+      insert += *c;
+    }
+  }
+  wgsl.insert(wgsl.find('\n', mid), "\n  " + insert);
+  return true;
+}
+
+int webgpu_depth_jitter()
+{
+  static const int mode = []() {
+    const char *env = getenv("BLENDER_WEB_DEPTH_JITTER");
+    return env ? atoi(env) : 0;
+  }();
+  return mode;
+}
+
+WGPUShaderModule WebGPUShader::vertex_module_depth_bias()
+{
+  ensure_translated();
+  if (vertex_module_depth_bias_ == nullptr && !vertex_wgsl_.empty()) {
+    std::string wgsl = vertex_wgsl_;
+    /* The reversed depth is `(w - z) / 2w`: z and w carry a rounding error of up to 2^-23 of their size, so two
+     * compilations of the same math differ by about 2^-24 in depth, whatever the depth is. */
+    if (!(webgpu_depth_jitter() & 1) &&
+        !wgsl_depth_remap_append(wgsl, "$.gl_Position.z = ($.gl_Position.z + ($.gl_Position.w * 0.00000015f));"))
+    {
+      fprintf(stderr, "WGPU_DEPTH_BIAS remap line not found in '%s'\n", name_get().c_str());
+    }
+#define DEPTH_NOISE_HASH "fract(sin(dot($.gl_Position.xy, vec2<f32>(12.9898f, 78.233f))) * 43758.5453f)"
+    if (webgpu_depth_jitter() == 3) {
+      wgsl_depth_remap_append(wgsl,
+                              "$.gl_Position.z = select($.gl_Position.z, bitcast<f32>(bitcast<u32>($.gl_Position.z) + "
+                              "1u), " DEPTH_NOISE_HASH " < 0.05f);");
+    }
+    else if (webgpu_depth_jitter()) {
+      wgsl_depth_remap_append(wgsl,
+                              "$.gl_Position.z = ($.gl_Position.z + ($.gl_Position.w * 0.00000006f * "
+                              "((" DEPTH_NOISE_HASH " * 2.0f) - 1.0f)));");
+    }
+#undef DEPTH_NOISE_HASH
+    vertex_module_depth_bias_ = webgpu_module_from_wgsl(wgsl);
+  }
+  return vertex_module_depth_bias_;
 }
 
 WGPUShaderModule WebGPUShader::fragment_module()

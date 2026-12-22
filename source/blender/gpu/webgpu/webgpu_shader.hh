@@ -63,6 +63,10 @@ struct WgslVertexInput {
   WGPUVertexFormat format;
 };
 
+/* Debug (`BLENDER_WEB_DEPTH_JITTER`): add WebKit-like rounding noise to the depth of the shading pass, 1 = still test for
+ * equal (shows the bug), 3 = same but only 1 ULP in 5% of the vertices, 2 = with #GPU_DEPTH_EQUAL_REVERSE_Z_BIAS working normally. */
+int webgpu_depth_jitter();
+
 class WebGPUShader : public Shader {
  private:
   std::string vertex_src_;
@@ -79,6 +83,7 @@ class WebGPUShader : public Shader {
    * In degraded headless mode (no device) these stay null but the WGSL is still
    * produced + the interface built, so shader compilation reports success. */
   WGPUShaderModule vertex_module_ = nullptr;
+  WGPUShaderModule vertex_module_depth_bias_ = nullptr;
   WGPUShaderModule fragment_module_ = nullptr;
   WGPUShaderModule compute_module_ = nullptr;
 
@@ -148,6 +153,8 @@ class WebGPUShader : public Shader {
    * so we defer module creation to draw/dispatch time (on the render worker where
    * the device is valid). Non-const for that reason. */
   WGPUShaderModule vertex_module();
+  /* Same shader, vertices slightly closer (#GPU_DEPTH_EQUAL_REVERSE_Z_BIAS). */
+  WGPUShaderModule vertex_module_depth_bias();
   WGPUShaderModule fragment_module();
   WGPUShaderModule compute_module();
   bool is_valid() const { return valid_; }

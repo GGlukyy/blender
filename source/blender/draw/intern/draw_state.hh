@@ -41,6 +41,8 @@ enum DRWState : uint32_t {
   DRW_STATE_DEPTH_EQUAL = (4 << 4),
   DRW_STATE_DEPTH_GREATER = (5 << 4),
   DRW_STATE_DEPTH_GREATER_EQUAL = (6 << 4),
+  /** WebGPU only, see #GPU_DEPTH_EQUAL_REVERSE_Z_BIAS. */
+  DRW_STATE_DEPTH_EQUAL_REVERSE_Z_BIAS = (7 << 4),
   /** Culling test */
   DRW_STATE_CULL_BACK = (1 << 7),
   DRW_STATE_CULL_FRONT = (1 << 8),
@@ -141,6 +143,8 @@ static inline GPUDepthTest to_depth_test(DRWState state)
       return GPU_DEPTH_GREATER;
     case DRW_STATE_DEPTH_GREATER_EQUAL:
       return GPU_DEPTH_GREATER_EQUAL;
+    case DRW_STATE_DEPTH_EQUAL_REVERSE_Z_BIAS:
+      return GPU_DEPTH_EQUAL_REVERSE_Z_BIAS;
     case DRW_STATE_DEPTH_ALWAYS:
       return GPU_DEPTH_ALWAYS;
     default:

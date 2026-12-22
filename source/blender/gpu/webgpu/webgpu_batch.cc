@@ -121,6 +121,8 @@ static WGPUCompareFunction to_wgpu_depth_compare(GPUDepthTest t)
       return WGPUCompareFunction_Greater;
     case GPU_DEPTH_GREATER_EQUAL:
       return WGPUCompareFunction_GreaterEqual;
+    case GPU_DEPTH_EQUAL_REVERSE_Z_BIAS:
+      return (webgpu_depth_jitter() & 1) ? WGPUCompareFunction_Equal : WGPUCompareFunction_GreaterEqual;
     default:
       return WGPUCompareFunction_LessEqual;
   }
@@ -1175,6 +1177,12 @@ void WebGPUBatch::record_draw(int vertex_first,
       ds.format = depth_fmt;
       ds.depthWriteEnabled = depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
       ds.depthCompare = to_wgpu_depth_compare(depth_test);
+      if (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS && !(webgpu_depth_jitter() & 1) &&
+          ELEM(topo, WGPUPrimitiveTopology_TriangleList, WGPUPrimitiveTopology_TriangleStrip))
+      {
+        /* Vertices can also snap to a neighboring sub-pixel (1/256): 2% of the depth step between two pixels. */
+        ds.depthBiasSlopeScale = 0.02f;
+      }
       ds.stencilFront = stencil.front;
       ds.stencilBack = stencil.back;
       ds.stencilReadMask = stencil.read_mask;
@@ -1192,7 +1200,8 @@ void WebGPUBatch::record_draw(int vertex_first,
     /* Label = shader name so Dawn validation errors are attributable. */
     rpd.label = {shader->name_get().c_str(), WGPU_STRLEN};
     rpd.layout = pipe_layout;
-    rpd.vertex.module = shader->vertex_module();
+    rpd.vertex.module = (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS) ? shader->vertex_module_depth_bias() :
+                                                                         shader->vertex_module();
     rpd.vertex.entryPoint = {"main", WGPU_STRLEN};
     rpd.vertex.bufferCount = uint32_t(vb_layouts.size());
     rpd.vertex.buffers = vb_layouts.empty() ? nullptr : vb_layouts.data();
@@ -1947,6 +1956,12 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
       ds.format = depth_fmt;
       ds.depthWriteEnabled = depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
       ds.depthCompare = to_wgpu_depth_compare(depth_test);
+      if (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS && !(webgpu_depth_jitter() & 1) &&
+          ELEM(topo, WGPUPrimitiveTopology_TriangleList, WGPUPrimitiveTopology_TriangleStrip))
+      {
+        /* Vertices can also snap to a neighboring sub-pixel (1/256): 2% of the depth step between two pixels. */
+        ds.depthBiasSlopeScale = 0.02f;
+      }
       ds.stencilFront = stencil.front;
       ds.stencilBack = stencil.back;
       ds.stencilReadMask = stencil.read_mask;
@@ -1960,7 +1975,8 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
     WGPURenderPipelineDescriptor rpd = {};
     rpd.label = {shader->name_get().c_str(), WGPU_STRLEN};
     rpd.layout = pipe_layout;
-    rpd.vertex.module = shader->vertex_module();
+    rpd.vertex.module = (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS) ? shader->vertex_module_depth_bias() :
+                                                                         shader->vertex_module();
     rpd.vertex.entryPoint = {"main", WGPU_STRLEN};
     rpd.vertex.bufferCount = layout_count;
     rpd.vertex.buffers = layout_count ? layouts : nullptr;

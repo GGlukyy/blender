@@ -10,6 +10,8 @@
  * This file is only for shading passes. Other passes are declared in their own module.
  */
 
+#include <cstdlib>
+
 #include "BLI_bounds.hh"
 #include "GPU_capabilities.hh"
 
@@ -22,6 +24,32 @@
 #include "draw_common.hh"
 
 namespace blender::eevee {
+
+#ifdef __EMSCRIPTEN__
+/* WebKit does not keep the depth of the pre-pass and of the shading pass bit-identical, #DRW_STATE_DEPTH_EQUAL then loses
+ * random samples (dark dots). Not for materials whose pre-pass discards: there EQUAL is what cuts the holes.
+ * Not for planar probes either: only their pre-pass has the clip plane.
+ * Set on every material because the state stays for the sub-passes that follow. */
+static void web_depth_equal_state_set(PassMain::Sub *material_pass,
+                                      const blender::Material *blender_mat,
+                                      const GPUMaterial *gpumat,
+                                      DRWState state)
+{
+  static const bool use_bias = []() {
+    const char *env = getenv("BLENDER_WEB_DEPTH_BIAS");
+    return env && env[0] == '1';
+  }();
+  if (!use_bias) {
+    return;
+  }
+  state |= GPU_material_flag_get(gpumat, GPU_MATFLAG_TRANSPARENT) ? DRW_STATE_DEPTH_EQUAL :
+                                                                   DRW_STATE_DEPTH_EQUAL_REVERSE_Z_BIAS;
+  if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) {
+    state |= DRW_STATE_CULL_BACK;
+  }
+  material_pass->state_set(state);
+}
+#endif
 
 /* -------------------------------------------------------------------- */
 /** \name World Pipeline
@@ -529,7 +557,14 @@ PassMain::Sub *ForwardPipeline::material_opaque_add(const Object *ob,
                   (ob->base_flag & BASE_HOLDOUT) || (ob->visibility_flag & OB_HOLDOUT);
   PassMain::Sub *pass = get_opaque_subpass(blender_mat, gpumat);
   has_opaque_ = true;
-  return &pass->sub(GPU_material_get_name(gpumat));
+  PassMain::Sub *material_pass = &pass->sub(GPU_material_get_name(gpumat));
+#ifdef __EMSCRIPTEN__
+  web_depth_equal_state_set(material_pass,
+                            blender_mat,
+                            gpumat,
+                            DRW_STATE_WRITE_COLOR | DRW_STATE_CLIP_CONTROL_UNIT_RANGE);
+#endif
+  return material_pass;
 }
 
 void ForwardPipeline::transparent_add(const Object *ob,
@@ -1086,6 +1121,13 @@ PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMa
 
   PassMain::Sub *pass = get_gbuffer_subpass(blender_mat, gpumat);
   PassMain::Sub *material_pass = &pass->sub(GPU_material_get_name(gpumat));
+#ifdef __EMSCRIPTEN__
+  web_depth_equal_state_set(material_pass,
+                            blender_mat,
+                            gpumat,
+                            DRW_STATE_WRITE_COLOR | DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_ALWAYS |
+                                DRW_STATE_CLIP_CONTROL_UNIT_RANGE);
+#endif
   /* Set stencil for some deferred specialized shaders. */
   uint8_t material_stencil_bits = 0u;
   if (blender_mat->blend_flag & MA_BL_THICKNESS_FROM_SHADOW) {
@@ -1590,7 +1632,15 @@ PassMain::Sub *DeferredProbePipeline::material_add(blender::Material *blender_ma
   opaque_layer_.closure_count_ = max_ii(opaque_layer_.closure_count_, count_bits_i(closure_bits));
 
   PassMain::Sub *pass = opaque_layer_.get_gbuffer_subpass(blender_mat, gpumat);
-  return &pass->sub(GPU_material_get_name(gpumat));
+  PassMain::Sub *material_pass = &pass->sub(GPU_material_get_name(gpumat));
+#ifdef __EMSCRIPTEN__
+  web_depth_equal_state_set(material_pass,
+                            blender_mat,
+                            gpumat,
+                            DRW_STATE_WRITE_COLOR | DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_ALWAYS |
+                                DRW_STATE_CLIP_CONTROL_UNIT_RANGE);
+#endif
+  return material_pass;
 }
 
 void DeferredProbePipeline::render(View &view,
