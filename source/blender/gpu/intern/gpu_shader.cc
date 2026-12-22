@@ -176,6 +176,9 @@ static void standard_defines(Vector<StringRefNull> &sources)
     case GPU_BACKEND_VULKAN:
       sources.append("#define GPU_VULKAN\n");
       break;
+    case GPU_BACKEND_WEBGPU:
+      /* webgpu_glsl_patch() adds GPU_WEBGPU. Nothing here: this text is part of the WGSL cache key. */
+      break;
     default:
       BLI_assert_msg(false, "Invalid GPU Backend Type");
       break;

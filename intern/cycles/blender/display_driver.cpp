@@ -622,6 +622,7 @@ GraphicsInteropDevice BlenderDisplayDriver::graphics_interop_get_device()
     case blender::GPU_BACKEND_METAL:
       interop_device.type = GraphicsInteropDevice::METAL;
       break;
+    case blender::GPU_BACKEND_WEBGPU:
     case blender::GPU_BACKEND_NONE:
     case blender::GPU_BACKEND_ANY:
       interop_device.type = GraphicsInteropDevice::NONE;
@@ -649,6 +650,7 @@ void BlenderDisplayDriver::graphics_interop_update_buffer()
       case blender::GPU_BACKEND_METAL:
         type = GraphicsInteropDevice::METAL;
         break;
+      case blender::GPU_BACKEND_WEBGPU:
       case blender::GPU_BACKEND_NONE:
       case blender::GPU_BACKEND_ANY:
         break;

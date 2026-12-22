@@ -8,6 +8,8 @@
 
 #include "BKE_subdiv_modifier.hh"
 
+#include <algorithm>
+
 #include "MEM_guardedalloc.h"
 
 #include "DNA_mesh_types.h"
@@ -17,6 +19,7 @@
 
 #include "BKE_attribute.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_types.hh"
 #include "BKE_modifier.hh"
 #include "BKE_subdiv.hh"
 
@@ -121,6 +124,20 @@ bool BKE_subsurf_modifier_force_disable_gpu_evaluation_for_mesh(const SubsurfMod
 
 bool BKE_subsurf_modifier_can_do_gpu_subdiv(const SubsurfModifierData *smd, const Mesh *mesh)
 {
+#ifdef __EMSCRIPTEN__
+  /* Edit Mode "On Cage": edit points are expanded to quads on the CPU, they need CPU vertices. */
+  if (mesh->runtime->edit_mesh && (smd->modifier.mode & eModifierMode_OnCage)) {
+    return false;
+  }
+  /* The biggest buffer (16 bytes per subdivided corner) has to fit into one storage binding. */
+  const SubsurfRuntimeData *runtime_data = mesh->runtime->subsurf_runtime_data;
+  const uint64_t resolution = runtime_data && runtime_data->resolution > 1 ?
+                                  uint64_t(runtime_data->resolution - 1) :
+                                  uint64_t(1) << std::clamp<int>(smd->levels, 0, 11);
+  if (uint64_t(mesh->corners_num) * resolution * resolution * 16 > GPU_max_storage_buffer_size()) {
+    return false;
+  }
+#endif
   return (U.gpu_flag & USER_GPU_FLAG_SUBDIVISION_EVALUATION) &&
          is_subdivision_evaluation_possible_on_gpu() &&
          !BKE_subsurf_modifier_has_split_normals(smd, mesh);

@@ -19,7 +19,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
 
 #include "GPU_capabilities.hh"
 #include "GPU_work_in_flight.hh"
@@ -169,9 +175,27 @@ class WebGPUBackend : public GPUBackend {
     GCaps.max_vertex_attribs = 16;
     GCaps.max_varying_floats = 60;  /* maxInterStageShaderComponents */
     GCaps.max_shader_storage_buffer_bindings = 8;
-    GCaps.max_compute_shader_storage_blocks = 8;
+    /* H87: real device limits (creator.cc requests the adapter's: Chrome 16, iPad Safari 44; the
+     * WebGPU minimum is 8). OpenSubdiv on the GPU needs 12, below that Blender subdivides on the CPU. */
+    int ssbo_stage = 8;
+    double ssbo_size = double(1 << 27); /* 128 MB */
+#ifdef __EMSCRIPTEN__
+    ssbo_stage = EM_ASM_INT({
+      const d = Module["preinitializedWebGPUDevice"];
+      return (d && d.limits && d.limits.maxStorageBuffersPerShaderStage) || 8;
+    });
+    ssbo_size = EM_ASM_DOUBLE({
+      const d = Module["preinitializedWebGPUDevice"];
+      return (d && d.limits && d.limits.maxStorageBufferBindingSize) || 134217728;
+    });
+#endif
+    if (const char *cap = getenv("WGPU_CAP_SSBO_STAGE")) { /* Test the CPU fallback. */
+      ssbo_stage = std::min(ssbo_stage, atoi(cap));
+    }
+    GCaps.max_compute_shader_storage_blocks = std::min(ssbo_stage, WEBGPU_MAX_SSBO);
     GCaps.max_uniform_buffer_size = 65536;
-    GCaps.max_storage_buffer_size = size_t(1) << 27; /* 128 MB */
+    /* Not more than 256 MB: one buffer that big already risks the iPad tab. */
+    GCaps.max_storage_buffer_size = size_t(std::min(ssbo_size, double(1 << 28)));
     GCaps.storage_buffer_alignment = 256;
     GCaps.max_parallel_compilations = 0; /* synchronous main-thread compilation */
     GCaps.mem_stats_support = false;

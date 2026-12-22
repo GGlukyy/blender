@@ -651,6 +651,12 @@ GPUBackendType GPU_backend_get_type()
   }
 #endif
 
+#ifdef WITH_WEBGPU_BACKEND
+  if (g_backend && dynamic_cast<WebGPUBackend *>(g_backend) != nullptr) {
+    return GPU_BACKEND_WEBGPU;
+  }
+#endif
+
   return GPU_BACKEND_NONE;
 }
 

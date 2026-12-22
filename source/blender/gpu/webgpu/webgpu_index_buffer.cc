@@ -31,7 +31,7 @@ void WebGPUIndexBuf::ensure_buffer()
     return;
   }
   WebGPUContext *ctx = WebGPUContext::get();
-  if (ctx == nullptr || ctx->device() == nullptr || needed == 0 || data_ == nullptr) {
+  if (ctx == nullptr || ctx->device() == nullptr || needed == 0) {
     return;
   }
   if (buffer_) {
@@ -73,6 +73,10 @@ void WebGPUIndexBuf::upload_data()
     uploaded_ = true;
     g_shadow_ibo += (long long)this->size_get() - (long long)shadow_counted_;
     shadow_counted_ = this->size_get();
+  }
+  else if (buffer_ && data_ == nullptr) {
+    /* GPU_indexbuf_build_on_device (H87 GPU subdivision): a compute shader fills it. */
+    uploaded_ = true;
   }
 }
 

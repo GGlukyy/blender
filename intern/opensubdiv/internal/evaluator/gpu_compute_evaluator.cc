@@ -360,10 +360,18 @@ static blender::gpu::Shader *compile_eval_stencil_shader(BufferDescriptor const 
   info.define("WORK_GROUP_SIZE", work_group_size);
   info.typedef_source("osd_patch_defines.glsl");
   info.typedef_source("osd_patch_basis.glsl");
+#ifdef __EMSCRIPTEN__
+  /* WebGPU: one buffer cannot be bound read-only and writable at once. Every caller (eval_output.h)
+   * refines in place: coarse vertices in front, results behind them. */
+  info.define("OPENSUBDIV_GLSL_COMPUTE_INPLACE");
+  info.storage_buf(
+      SHADER_DST_VERTEX_BUFFER_BUF_SLOT, Qualifier::read_write, "float", "dstVertexBuffer[]");
+#else
   info.storage_buf(
       SHADER_SRC_VERTEX_BUFFER_BUF_SLOT, Qualifier::read, "float", "srcVertexBuffer[]");
   info.storage_buf(
       SHADER_DST_VERTEX_BUFFER_BUF_SLOT, Qualifier::write, "float", "dstVertexBuffer[]");
+#endif
   info.push_constant(Type::int_t, "srcOffset");
   info.push_constant(Type::int_t, "dstOffset");
 

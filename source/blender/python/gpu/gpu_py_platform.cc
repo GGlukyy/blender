@@ -281,7 +281,7 @@ PyDoc_STRVAR(
     "\n"
     "   Get active GPU backend.\n"
     "\n"
-    "   :return: Backend type ('OPENGL', 'VULKAN', 'METAL', 'NONE', 'UNKNOWN').\n"
+    "   :return: Backend type ('OPENGL', 'VULKAN', 'METAL', 'WEBGPU', 'NONE', 'UNKNOWN').\n"
     "   :rtype: str\n");
 static PyObject *pygpu_platform_backend_type_get(PyObject * /*self*/)
 {
@@ -303,6 +303,10 @@ static PyObject *pygpu_platform_backend_type_get(PyObject * /*self*/)
     }
     case GPU_BACKEND_OPENGL: {
       backend = "OPENGL";
+      break;
+    }
+    case GPU_BACKEND_WEBGPU: {
+      backend = "WEBGPU";
       break;
     }
     case GPU_BACKEND_ANY:

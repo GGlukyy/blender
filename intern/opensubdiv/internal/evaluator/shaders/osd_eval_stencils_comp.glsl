@@ -57,7 +57,11 @@ Vertex readVertex(int index)
   Vertex v;
   int vertexIndex = srcOffset + index * SRC_STRIDE;
   for (int i = 0; i < LENGTH; ++i) {
+#if defined(OPENSUBDIV_GLSL_COMPUTE_INPLACE)
+    v.vertexData[i] = dstVertexBuffer[vertexIndex + i];
+#else
     v.vertexData[i] = srcVertexBuffer[vertexIndex + i];
+#endif
   }
   return v;
 }

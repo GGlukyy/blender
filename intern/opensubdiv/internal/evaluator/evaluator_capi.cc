@@ -9,7 +9,7 @@
 #ifdef WITH_METAL_BACKEND
 #  include <opensubdiv/osd/mtlPatchShaderSource.h>
 #endif
-#if defined(WITH_VULKAN_BACKEND) || defined(WITH_OPENGL_BACKEND)
+#if defined(WITH_VULKAN_BACKEND) || defined(WITH_OPENGL_BACKEND) || defined(WITH_WEBGPU_BACKEND)
 #  include <opensubdiv/osd/glslPatchShaderSource.h>
 #endif
 
@@ -49,7 +49,7 @@ const char *openSubdiv_getGLSLPatchBasisSource()
 #ifdef WITH_METAL_BACKEND
     patch_basis_source += OpenSubdiv::Osd::MTLPatchShaderSource::GetPatchBasisShaderSource();
 #endif
-#if defined(WITH_OPENGL_BACKEND) || defined(WITH_VULKAN_BACKEND)
+#if defined(WITH_OPENGL_BACKEND) || defined(WITH_VULKAN_BACKEND) || defined(WITH_WEBGPU_BACKEND)
     patch_basis_source += OpenSubdiv::Osd::GLSLPatchShaderSource::GetPatchBasisShaderSource();
 #endif
   }

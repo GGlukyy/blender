@@ -81,6 +81,9 @@ if(WITH_OPENSUBDIV)
   if(WITH_VULKAN_BACKEND)
     add_definitions(-DWITH_VULKAN_BACKEND)
   endif()
+  if(WITH_WEBGPU_BACKEND)
+    add_definitions(-DWITH_WEBGPU_BACKEND)
+  endif()
 
   set(GLSL_SRC
     internal/evaluator/shaders/infos/osd_eval_infos.hh

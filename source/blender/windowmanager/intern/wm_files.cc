@@ -553,10 +553,12 @@ static void wm_init_userdef(Main *bmain)
   if (U.file_preview_type == USER_FILE_PREVIEW_NONE) {
     U.file_preview_type = USER_FILE_PREVIEW_AUTO;
   }
-  /* GPU (OpenSubdiv) subdivision evaluation does not run on the WebGPU
-   * backend yet — subdivision-surface modifiers rendered the un-subdivided
-   * base cage. Evaluate on the CPU (correct, slower). */
-  U.gpu_flag &= ~USER_GPU_FLAG_SUBDIVISION_EVALUATION;
+  /* GPU subdivision works since H87. Older web builds forced it off and saved that into the
+   * preferences → switch it on once (free bit 6 = done), later the user's choice is kept. */
+  constexpr eUserpref_GPU_Flag web_gpu_subdiv_done = eUserpref_GPU_Flag(1 << 6);
+  if ((U.gpu_flag & web_gpu_subdiv_done) == 0) {
+    U.gpu_flag |= USER_GPU_FLAG_SUBDIVISION_EVALUATION | web_gpu_subdiv_done;
+  }
 #endif
 
   ui::init_userdef();
