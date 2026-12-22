@@ -570,6 +570,8 @@ void WebGPUContext::debug_capture_stencil(WGPUTexture tex, uint32_t w, uint32_t 
 
 WGPUCommandEncoder WebGPUContext::ensure_encoder()
 {
+  /* The caller records a copy or its own pass, a clear may have left a pass open. */
+  render_pass_end();
   if (encoder_ == nullptr && device_ != nullptr) {
     WGPUCommandEncoderDescriptor desc = {};
     encoder_ = wgpuDeviceCreateCommandEncoder(device_, &desc);
@@ -711,6 +713,7 @@ void webgpu_stat_flush_dump()
 void WebGPUContext::flush_encoder()
 {
   WebGPUApiTimer api_timer;
+  render_pass_end();
   uniform_writes.flush(queue_);
   immediate_writes.flush(queue_);
   if (encoder_ == nullptr) {

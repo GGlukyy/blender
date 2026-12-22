@@ -23,6 +23,15 @@
 
 namespace blender::gpu {
 
+WebGPUFrameBuffer::~WebGPUFrameBuffer()
+{
+  WebGPUContext *ctx = WebGPUContext::get();
+  if (ctx != nullptr && ctx->active_fb == this) {
+    ctx->render_pass_end();
+    ctx->active_fb = nullptr;
+  }
+}
+
 void WebGPUFrameBuffer::bind(bool enabled_srgb)
 {
   static int s_bind_log = 0;
@@ -35,14 +44,18 @@ void WebGPUFrameBuffer::bind(bool enabled_srgb)
             int(depth_tex() != nullptr));
     fflush(stderr);
   }
-  enabled_srgb_ = enabled_srgb;
   Context *ctx = Context::get();
   if (ctx) {
     /* A change of framebuffer ends the current render pass; the next draw
-     * re-opens one over this framebuffer's attachments. */
-    WebGPUContext::get()->render_pass_end();
+     * re-opens one over this framebuffer's attachments. Binding the active one again does not. */
+    if (ctx->active_fb != this || dirty_attachments_ || enabled_srgb_ != enabled_srgb ||
+        is_attachmentless())
+    {
+      WebGPUContext::get()->render_pass_end();
+    }
     ctx->active_fb = this;
   }
+  enabled_srgb_ = enabled_srgb;
   /* Derive size from the first present attachment. */
   for (int i = 0; i < GPU_FB_MAX_ATTACHMENT; i++) {
     if (attachments_[i].tex) {
@@ -94,8 +107,9 @@ bool WebGPUFrameBuffer::check(char /*err_out*/[256])
 void WebGPUFrameBuffer::execute_pending_clears()
 {
   /* Execute the clear NOW (GL glClear semantics) by opening a pass — pass begin
-   * consumes the pending flags as Clear load ops — and ending it empty. Deferring
-   * to "the next draw's pass" is wrong for clear-only framebuffers: engines
+   * consumes the pending flags as Clear load ops. The pass stays open, so draws that follow
+   * continue in it (tile GPUs do not store and load the cleared target again, P15). Not opening it
+   * before "the next draw's pass" is wrong for clear-only framebuffers: engines
    * (workbench resources_.clear_fb) clear via a dedicated fb that aliases the
    * render targets but never receives draws, so a deferred clear never runs. */
   bool any_pending = depth_clear_pending_ || stencil_clear_pending_;
@@ -111,7 +125,6 @@ void WebGPUFrameBuffer::execute_pending_clears()
   }
   ctx->render_pass_end();
   ctx->render_pass_ensure(*this);
-  ctx->render_pass_end();
 }
 
 void WebGPUFrameBuffer::clear(GPUFrameBufferBits buffers,
