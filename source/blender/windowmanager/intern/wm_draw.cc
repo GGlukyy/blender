@@ -1848,6 +1848,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_gizmo_hot()
 {
   return g_web_gizmo_hot;
 }
+/* P5: 0 = no gizmo besides the navigation ones in any 3D View, a finger drag can orbit at once. */
+static int g_web_gizmo_any = 1;
+extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_gizmo_any()
+{
+  return g_web_gizmo_any;
+}
 
 /* G4: 1 while an editing modal operator runs in the window (transform, bevel, inset, knife, loop
  * cut, ...), 2 for a modal gesture (box/circle/lasso select), however it was started (menu,
@@ -1935,7 +1941,7 @@ static void wm_web_publish_viewports(wmWindow *win)
   const int height = WM_window_native_pixel_y(win);
   int n = 0, nh = 0;
   int rects[4 * 8], holes[4 * 8];
-  int gizmo_hot = 0;
+  int gizmo_hot = 0, gizmo_any = 0;
   ED_screen_areas_iter (win, screen, area) {
     if (area->spacetype != SPACE_VIEW3D) {
       continue;
@@ -1946,6 +1952,9 @@ static void wm_web_publish_viewports(wmWindow *win)
       }
       if (region.runtime->gizmo_map && wm_gizmomap_highlight_get(region.runtime->gizmo_map)) {
         gizmo_hot = 1;
+      }
+      if (region.runtime->gizmo_map && wm_gizmomap_web_has_gizmo(region.runtime->gizmo_map)) {
+        gizmo_any = 1;
       }
       /* Leave out the side regions drawn over the viewport (toolbar, N-panel sidebar): with region
        * overlap the WINDOW region spans under them, and a finger on a sidebar field would orbit
@@ -2007,6 +2016,7 @@ static void wm_web_publish_viewports(wmWindow *win)
   }
   g_web_viewport_holes[0] = nh;
   g_web_gizmo_hot = gizmo_hot;
+  g_web_gizmo_any = gizmo_any;
 }
 #endif
 

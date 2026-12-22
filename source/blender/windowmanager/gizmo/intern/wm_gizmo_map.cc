@@ -378,6 +378,11 @@ static void gizmomap_prepare_drawing(wmGizmoMap *gzmap,
                                      ListBaseT<LinkData> *draw_gizmos,
                                      const eWM_GizmoFlagMapDrawStep drawstep)
 {
+#ifdef __EMSCRIPTEN__
+  if (gzmap) {
+    gzmap->web_has_gizmo[drawstep] = false;
+  }
+#endif
   if (!gzmap || gzmap->groups.is_empty()) {
     return;
   }
@@ -432,7 +437,15 @@ static void gizmomap_prepare_drawing(wmGizmoMap *gzmap,
     }
 
     for (wmGizmo &gz : gzgroup.gizmos) {
+#ifdef __EMSCRIPTEN__
+      if (gizmo_prepare_drawing(gzmap, &gz, C, draw_gizmos, drawstep) &&
+          !STREQ(gzgroup.type->idname, "VIEW3D_GGT_navigate"))
+      {
+        gzmap->web_has_gizmo[drawstep] = true;
+      }
+#else
       gizmo_prepare_drawing(gzmap, &gz, C, draw_gizmos, drawstep);
+#endif
     }
 
     if (gzgroup.type->draw_background) {
@@ -767,6 +780,18 @@ static wmGizmo *gizmo_find_intersected_3d(bContext *C,
 
   return result;
 }
+
+#ifdef __EMSCRIPTEN__
+bool wm_gizmomap_web_has_gizmo(const wmGizmoMap *gzmap)
+{
+  for (const bool has_gizmo : gzmap->web_has_gizmo) {
+    if (has_gizmo) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif
 
 bool wm_gizmomap_highlight_pending(const wmGizmoMap *gzmap)
 {

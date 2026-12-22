@@ -93,6 +93,10 @@ wmGizmo *wm_gizmomap_highlight_find(wmGizmoMap *gzmap,
                                     int *r_part);
 bool wm_gizmomap_highlight_set(wmGizmoMap *gzmap, const bContext *C, wmGizmo *gz, int part);
 wmGizmo *wm_gizmomap_highlight_get(wmGizmoMap *gzmap);
+#ifdef __EMSCRIPTEN__
+/** A gizmo other than the navigation ones was visible in the last draw. */
+bool wm_gizmomap_web_has_gizmo(const wmGizmoMap *gzmap);
+#endif
 /**
  * Caller should call exit when (enable == False).
  */

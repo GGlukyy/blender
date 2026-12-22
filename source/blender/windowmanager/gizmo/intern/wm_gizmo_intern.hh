@@ -114,6 +114,11 @@ struct wmGizmoMap {
   /** When set, the event system re-calculates highlight even without cursor motion. */
   bool tag_highlight_pending;
 
+#ifdef __EMSCRIPTEN__
+  /** Per draw-step: the last draw had a visible gizmo other than the navigation ones. */
+  bool web_has_gizmo[WM_GIZMOMAP_DRAWSTEP_MAX];
+#endif
+
   /**
    * \brief Gizmo map runtime context
    *
