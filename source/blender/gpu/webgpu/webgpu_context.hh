@@ -219,6 +219,10 @@ class WebGPUContext : public Context {
   std::unordered_map<uint64_t, SnapshotTex> snapshot_textures_;
   uint64_t snap_frame_ = 1;
   void snapshot_gc();
+  /* Snapshots of the bind group being built: (source, key by size). Two sources of the same size need two copies
+   * (EEVEE fast GI resolve samples 3 closure textures it also writes: all 3 read the last one). */
+  std::vector<std::pair<const void *, uint64_t>> group_snapshots_;
+  uint64_t snapshot_ordinal(const void *source, uint64_t key);
   std::unordered_map<uint64_t, WGPUBuffer> snapshot_buffers_;
 
   /* Debug capture: the WGPU handle (AddRef'd at draw time so it survives the

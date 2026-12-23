@@ -1526,7 +1526,7 @@ WGPUBuffer WebGPUContext::snapshot_buffer(WGPUBuffer src, uint64_t size)
   if (src == nullptr || device_ == nullptr || size == 0) {
     return nullptr;
   }
-  const uint64_t key = size;
+  const uint64_t key = size ^ (this->snapshot_ordinal(src, size) << 60);
   WGPUBuffer scratch = nullptr;
   auto it = snapshot_buffers_.find(key);
   if (it != snapshot_buffers_.end()) {
@@ -1552,6 +1552,22 @@ WGPUBuffer WebGPUContext::snapshot_buffer(WGPUBuffer src, uint64_t size)
   return scratch;
 }
 
+uint64_t WebGPUContext::snapshot_ordinal(const void *source, const uint64_t key)
+{
+  uint64_t n = 0;
+  for (const auto &s : group_snapshots_) {
+    if (s.second != key) {
+      continue;
+    }
+    if (s.first == source) {
+      return n;
+    }
+    n++;
+  }
+  group_snapshots_.emplace_back(source, key);
+  return n;
+}
+
 WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
 {
   /* WebGPU forbids sampling a texture that another binding of the SAME pass
@@ -1569,8 +1585,9 @@ WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
   const uint32_t mips = wgpuTextureGetMipLevelCount(base);
   const WGPUTextureFormat fmt = wgpuTextureGetFormat(base);
 
-  const uint64_t key = (uint64_t(fmt) << 48) ^ (uint64_t(w) << 28) ^ (uint64_t(h) << 8) ^
-                       (uint64_t(layers) << 4) ^ uint64_t(mips);
+  uint64_t key = (uint64_t(fmt) << 48) ^ (uint64_t(w) << 28) ^ (uint64_t(h) << 8) ^
+                 (uint64_t(layers) << 4) ^ uint64_t(mips);
+  key ^= this->snapshot_ordinal(base, key) << 60;
   WGPUTexture scratch = nullptr;
   SnapshotTex &snap = snapshot_textures_[key];
   if (snap.last_frame != snap_frame_) {
@@ -2321,6 +2338,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
   }
   std::vector<WGPUBindGroupEntry> &entries = bg_entries_; /* Member: no allocation per draw. */
   entries.clear();
+  group_snapshots_.clear();
   /* snapshot_for_sampling() returns a NEW view every call (D6: leaked ~30 views/s in EEVEE, the JS wrapper stayed alive forever):
    * the bind group (and the cache, via AddRef below) keep their own reference, so drop ours on every exit path. */
   struct OwnedViews {
