@@ -44,13 +44,20 @@ WebGPUStorageBuf::~WebGPUStorageBuf()
     wgpu_buffer_free(read_staging_);
     read_staging_ = nullptr;
   }
-  if (data_) {
-    g_shadow_ssbo -= (long long)alloc_size_;
-    if (!cpu_written_) {
-      g_shadow_ssbo_gpuonly -= (long long)alloc_size_;
-    }
+  free_shadow(true);
+}
+
+void WebGPUStorageBuf::free_shadow(const bool any_size)
+{
+  if (data_ == nullptr || (!any_size && alloc_size_ <= (1 << 12))) {
+    return;
+  }
+  g_shadow_ssbo -= (long long)alloc_size_;
+  if (!cpu_written_) {
+    g_shadow_ssbo_gpuonly -= (long long)alloc_size_;
   }
   MEM_SAFE_DELETE_VOID(data_);
+  cpu_written_ = false;
 }
 
 void WebGPUStorageBuf::ensure_shadow()
@@ -114,8 +121,22 @@ void WebGPUStorageBuf::update(const void *data)
   if (size_in_bytes_ > (size_t(1) << 31)) {
     return;
   }
-  ensure_shadow();
   ensure_buffer();
+  WebGPUContext *ctx = webgpu_context_get();
+  if (data && data_ == nullptr && alloc_size_ > (1 << 12) && buffer_ && ctx && ctx->queue()) {
+    /* Straight to the GPU, no copy (GPU subdivision of a real scene kept 1 GB of them). */
+    cow_if_pass_open(ctx);
+    const size_t whole = size_in_bytes_ & ~size_t(3);
+    wgpu_counted_write(ctx->queue(), buffer_, 0, data, whole);
+    if (whole != size_in_bytes_) {
+      uint32_t last = 0;
+      memcpy(&last, static_cast<const uchar *>(data) + whole, size_in_bytes_ - whole);
+      wgpu_counted_write(ctx->queue(), buffer_, whole, &last, sizeof(last));
+    }
+    dirty_ = false;
+    return;
+  }
+  ensure_shadow();
   if (data) {
     /* NOTE: no unchanged-data early-out here — storage buffers can be
      * GPU-written (compute) after our upload, so the CPU shadow matching the
@@ -126,11 +147,11 @@ void WebGPUStorageBuf::update(const void *data)
       g_shadow_ssbo_gpuonly -= (long long)alloc_size_;
     }
   }
-  WebGPUContext *ctx = webgpu_context_get();
   if (buffer_ && ctx && ctx->queue()) {
     cow_if_pass_open(ctx);
     wgpu_counted_write(ctx->queue(), buffer_, 0, data_, alloc_size_);
     dirty_ = false;
+    free_shadow();
   }
   else {
     /* No context/device right now: upload at the next bind (else the GPU copy
@@ -148,6 +169,7 @@ void WebGPUStorageBuf::bind(int slot)
     cow_if_pass_open(ctx);
     wgpu_counted_write(ctx->queue(), buffer_, 0, data_, alloc_size_);
     dirty_ = false;
+    free_shadow();
   }
   /* Record into the context binding table; the bind group is assembled at
    * draw/dispatch time from these + the pipeline's auto layout. */

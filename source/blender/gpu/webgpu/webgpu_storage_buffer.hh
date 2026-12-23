@@ -43,6 +43,8 @@ class WebGPUStorageBuf : public StorageBuf {
 
   /** Allocate the CPU shadow (data_). Buffers that only the GPU writes have none. */
   void ensure_shadow();
+  /** The data is on the GPU. Only small buffers keep their copy, for read() when the map fails. */
+  void free_shadow(bool any_size = false);
   /** Create the GPU buffer if a device is up. */
   void ensure_buffer();
   /* Swap in a fresh WGPUBuffer for whole-buffer rewrites mid-pass (see impl). */
