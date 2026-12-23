@@ -35,7 +35,7 @@ void main()
                               float2x2(current_cos, current_sin, -current_sin, current_cos);
     transformed_coordinates += origin;
 
-    accumulated_color += texture(input_tx, transformed_coordinates / input_size);
+    accumulated_color += texture_border(input_tx, transformed_coordinates / input_size);
 
     current_scale += delta_scale;
     current_translation += delta_translation;

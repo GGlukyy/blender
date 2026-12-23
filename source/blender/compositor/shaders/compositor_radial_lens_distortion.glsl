@@ -111,7 +111,7 @@ float4 integrate_distortion(int start, int end, float distance_squared, float2 u
     /* Sample the color at the distorted coordinates and accumulate it weighted by the increment
      * value for both the start and end channels. */
     float2 distorted_uv = compute_distorted_uv(uv, distortion_scale);
-    float4 color = texture(input_tx, distorted_uv / float2(texture_size(input_tx)));
+    float4 color = texture_border(input_tx, distorted_uv / float2(texture_size(input_tx)));
     accumulated_color[start] += (1.0f - increment) * color[start];
     accumulated_color[end] += increment * color[end];
     accumulated_color.w += color.w;

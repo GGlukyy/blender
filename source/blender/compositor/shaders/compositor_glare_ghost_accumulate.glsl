@@ -37,7 +37,7 @@ void main()
 
     /* Accumulate the scaled ghost after attenuating and color modulating its value. */
     float4 multiplier = attenuator * color_modulator;
-    accumulated_ghost += texture(input_ghost_tx, scaled_coordinates) * multiplier;
+    accumulated_ghost += texture_border(input_ghost_tx, scaled_coordinates) * multiplier;
   }
 
   float4 current_accumulated_ghost = imageLoad(accumulated_ghost_img, texel);

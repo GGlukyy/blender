@@ -60,12 +60,23 @@ float3 image_color([[resource_table]] Texture &srt, float2 uvs)
     color = texture(srt.imageTexture, uvs);
   }
 
+  float cutoff = srt.image_transparency_cutoff;
+#ifdef GPU_WEBGPU
+  if (abs(cutoff) > 5.0f && abs(cutoff) < 100.0f) {
+    /* Extension "Clip": there is no border color, the sampler clamps to the edge. */
+    const float2 size = float2(textureSize(srt.imageTexture, 0));
+    const float2 weight = clamp(uvs * size + 0.5f, 0.0f, 1.0f) * clamp(size - uvs * size + 0.5f, 0.0f, 1.0f);
+    color *= weight.x * weight.y;
+    cutoff = cutoff > 0.0f ? 0.1f : -1.0f;
+  }
+#endif
+
   /* Un-pre-multiply if stored multiplied, since straight alpha is expected by shaders. */
   if (srt.image_premult && !(color.a == 0.0f || color.a == 1.0f)) {
     color.rgb /= color.a;
   }
 
-  if (color.a < srt.image_transparency_cutoff) {
+  if (color.a < cutoff) {
     gpu_discard_fragment();
   }
 

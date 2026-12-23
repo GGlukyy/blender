@@ -130,10 +130,22 @@ void RealizeOnDomainOperation::realize_on_domain_gpu(const float3x3 &transformat
       this->get_realization_shader_name(transformation));
   GPU_shader_bind(shader);
 
-  GPU_shader_uniform_mat3_as_mat4(shader, "transformation", transformation.ptr());
-
   Result &input = this->get_input();
   const RealizationOptions realization_options = input.get_realization_options();
+
+#ifdef __EMSCRIPTEN__
+  /* No CLAMP_TO_BORDER on WebGPU: the shader does it, see border_weight(). */
+  float4x4 matrix(transformation);
+  const float clip = GPU_texture_has_integer_format(input) ||
+                             realization_options.interpolation == Interpolation::Nearest ?
+                         1.0f :
+                         2.0f;
+  matrix[0].w = realization_options.extension_x == Extension::Clip ? clip : 0.0f;
+  matrix[1].w = realization_options.extension_y == Extension::Clip ? clip : 0.0f;
+  GPU_shader_uniform_mat4(shader, "transformation", matrix.ptr());
+#else
+  GPU_shader_uniform_mat3_as_mat4(shader, "transformation", transformation.ptr());
+#endif
 
   if (!GPU_texture_has_integer_format(input)) {
     /* The texture sampler should use bilinear interpolation for both the bilinear and bicubic

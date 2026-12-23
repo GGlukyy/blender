@@ -92,6 +92,12 @@ PassMain::Sub &MeshPass::get_subpass(eGeometryType geometry_type,
        * either as a global parameter (and set it here)
        * or by reading the Material Clipping Threshold (and set it per material) */
       float alpha_cutoff = texture->alpha_cutoff ? 0.1f : -FLT_MAX;
+#ifdef __EMSCRIPTEN__
+      /* No CLAMP_TO_BORDER on WebGPU, the shader does it (see image_color): 10.1 / -10 = the same two cutoffs with Clip. */
+      if (texture->sampler_state.extend_x == GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER) {
+        alpha_cutoff = texture->alpha_cutoff ? 10.1f : -10.0f;
+      }
+#endif
       sub_pass->push_constant("image_transparency_cutoff", alpha_cutoff);
       return sub_pass;
     };

@@ -39,8 +39,8 @@ void main()
   float small_ghost_attenuator = max(0.0f, 1.0f - distance_to_center * small_ghost_scale);
   float big_ghost_attenuator = max(0.0f, 1.0f - distance_to_center * abs(big_ghost_scale));
 
-  float4 small_ghost = texture(small_ghost_tx, small_ghost_coordinates) * small_ghost_attenuator;
-  float4 big_ghost = texture(big_ghost_tx, big_ghost_coordinates) * big_ghost_attenuator;
+  float4 small_ghost = texture_border(small_ghost_tx, small_ghost_coordinates) * small_ghost_attenuator;
+  float4 big_ghost = texture_border(big_ghost_tx, big_ghost_coordinates) * big_ghost_attenuator;
 
   imageStore(combined_ghost_img, texel, small_ghost + big_ghost);
 }

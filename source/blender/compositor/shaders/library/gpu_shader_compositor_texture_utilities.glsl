@@ -89,3 +89,18 @@ int4 texture_load(isampler2D sampler_2d, int2 texel, int4 fallback)
   }
   return texelFetch(sampler_2d, texel, 0);
 }
+
+/* A shorthand for 2D texture whose sampler extends with CLAMP_TO_BORDER. WebGPU has no border color, its sampler clamps to
+ * the edge: fade to zero like bilinear filtering with the border would.
+ * (The parameter needs its own name, see promote_int_sampler_texture().) */
+#ifdef GPU_WEBGPU
+float4 texture_border(sampler2D border_tx, float2 coordinates)
+{
+  const float2 size = float2(textureSize(border_tx, 0));
+  const float2 texel = coordinates * size;
+  const float2 weight = clamp(texel + 0.5f, 0.0f, 1.0f) * clamp(size - texel + 0.5f, 0.0f, 1.0f);
+  return texture(border_tx, coordinates) * weight.x * weight.y;
+}
+#else
+#  define texture_border texture
+#endif

@@ -11,5 +11,5 @@ COMPUTE_SHADER_CREATE_INFO(compositor_movie_distortion)
 void main()
 {
   int2 texel = int2(gl_GlobalInvocationID.xy);
-  imageStore(output_img, texel, texture(input_tx, texture_load(distortion_grid_tx, texel).xy));
+  imageStore(output_img, texel, texture_border(input_tx, texture_load(distortion_grid_tx, texel).xy));
 }

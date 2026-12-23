@@ -22,9 +22,9 @@ void main()
   /* Load three equally spaced neighbors to the current pixel in the direction of the streak
    * vector. */
   float4 neighbors[3];
-  neighbors[0] = texture(input_streak_tx, coordinates + vector);
-  neighbors[1] = texture(input_streak_tx, coordinates + vector * 2.0f);
-  neighbors[2] = texture(input_streak_tx, coordinates + vector * 3.0f);
+  neighbors[0] = texture_border(input_streak_tx, coordinates + vector);
+  neighbors[1] = texture_border(input_streak_tx, coordinates + vector * 2.0f);
+  neighbors[2] = texture_border(input_streak_tx, coordinates + vector * 3.0f);
 
   /* Attenuate the value of two of the channels for each of the neighbors by multiplying by the
    * color modulator. The particular channels for each neighbor were chosen to be visually similar
@@ -43,7 +43,7 @@ void main()
   /* The output is the average between the center color and the weighted sum of the neighbors.
    * Which intuitively mean that highlights will spread in the direction of the streak, which is
    * the desired result. */
-  float4 center_color = texture(input_streak_tx, coordinates);
+  float4 center_color = texture_border(input_streak_tx, coordinates);
   float4 output_color = (center_color + weighted_neighbors_sum) / 2.0f;
   imageStore(output_streak_img, texel, output_color);
 }
