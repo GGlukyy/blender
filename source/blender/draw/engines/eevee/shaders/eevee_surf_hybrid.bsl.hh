@@ -17,6 +17,7 @@
 #include "eevee_gbuffer_write.bsl.hh"
 #include "eevee_nodetree_frag_lib.bsl.hh"
 #include "eevee_sampling_lib.bsl.hh"
+#include "eevee_hiz.bsl.hh"
 #include "eevee_surf_common.bsl.hh"
 
 float4 closure_to_rgba_hybrid(KernelGlobals &kg, ShadingData &sd, Closure /*cl*/)
@@ -67,6 +68,11 @@ struct SurfaceHybrid {
 
   void write_closure_data(int2 texel, int layer, float4 data)
   {
+#ifdef GPU_WEBGPU
+    if (webgpu_surface_is_hidden()) {
+      return;
+    }
+#endif
     /* NOTE: The image view start at layer GBUF_CLOSURE_FB_LAYER_COUNT so all destination layer is
      * `layer - GBUF_CLOSURE_FB_LAYER_COUNT`. */
     imageStoreFast(gbuf_closure_img, int3(texel, layer - GBUF_CLOSURE_FB_LAYER_COUNT), data);
@@ -74,6 +80,11 @@ struct SurfaceHybrid {
 
   void write_normal_data(int2 texel, int layer, float2 data)
   {
+#ifdef GPU_WEBGPU
+    if (webgpu_surface_is_hidden()) {
+      return;
+    }
+#endif
     /* NOTE: The image view start at layer GBUF_NORMAL_FB_LAYER_COUNT so all destination layer is
      * `layer - GBUF_NORMAL_FB_LAYER_COUNT`. */
     imageStoreFast(gbuf_normal_img, int3(texel, layer - GBUF_NORMAL_FB_LAYER_COUNT), data.xyyy);
@@ -81,6 +92,11 @@ struct SurfaceHybrid {
 
   void write_header_data(int2 texel, int layer, uint data)
   {
+#ifdef GPU_WEBGPU
+    if (webgpu_surface_is_hidden()) {
+      return;
+    }
+#endif
     /* NOTE: The image view start at layer GBUF_HEADER_FB_LAYER_COUNT so all destination layer is
      * `layer - GBUF_HEADER_FB_LAYER_COUNT`. */
     imageStoreFast(gbuf_header_img, int3(texel, layer - GBUF_HEADER_FB_LAYER_COUNT), uint4(data));
@@ -107,6 +123,7 @@ void surf_hybrid([[resource_table]] KernelGlobals &kg,
                  [[resource_table]] LightprobeRenderData & /*lightprobes*/,
                  [[resource_table]] LightprobePlaneRenderData & /*lightprobe_planes*/,
                  [[resource_table]] CryptomatteOutput &cryptomatte,
+                 [[resource_table]] const HiZ &hiz_front,
                  [[resource_table]] RenderPassOutput &render_passes,
                  [[resource_table]] const draw::View &views,
                  [[resource_table]] const draw::Infos & /*infos*/,
@@ -121,6 +138,8 @@ void surf_hybrid([[resource_table]] KernelGlobals &kg,
                  [[bary_coord]] [[condition(use_barycentric)]] const float3 bary_co,
                  [[front_facing]] const bool front_face)
 {
+  hiz_front.webgpu_hidden_surface_set(frag_co);
+
   draw::ID id{interp.resource_id_raw};
   const uint resource_id = id.resource_id<1>();
 

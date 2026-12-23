@@ -69,6 +69,7 @@ class HiZBuffer {
     float value = 1.0f;
     dummy_empty_hiz_tx_.ensure_2d(
         gpu::TextureFormat::SFLOAT_32, int2(1), GPU_TEXTURE_USAGE_SHADER_READ, &value);
+    front.ref_tx_ = dummy_empty_hiz_tx_; /* The world probe is captured before the first set_source(). */
   };
 
   void sync();

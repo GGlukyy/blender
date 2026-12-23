@@ -32,6 +32,11 @@ struct CryptomatteOutput {
 
   void store(int2 texel, float material_hash, uint resource_id)
   {
+#ifdef GPU_WEBGPU
+    if (webgpu_surface_is_hidden()) {
+      return;
+    }
+#endif
     if (imageSize(rp_cryptomatte_img).x > 1) {
       imageStoreFast(rp_cryptomatte_img,
                      texel,

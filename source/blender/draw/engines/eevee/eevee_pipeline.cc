@@ -95,6 +95,7 @@ void BackgroundPipeline::sync(GPUMaterial *gpumat,
   world_ps_.bind_resources(inst_.cryptomatte);
   world_ps_.bind_resources(inst_.uniform_data);
   world_ps_.bind_resources(inst_.sampling);
+  world_ps_.bind_resources(inst_.hiz_buffer.front); /* webgpu_hidden_world_set */
   world_ps_.bind_resources(inst_.sphere_probes);
   world_ps_.bind_resources(inst_.volume_probes);
   world_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
@@ -154,6 +155,7 @@ void WorldPipeline::sync(GPUMaterial *gpumat)
   pass.bind_resources(inst_.cryptomatte);
   pass.bind_resources(inst_.uniform_data);
   pass.bind_resources(inst_.sampling);
+  pass.bind_resources(inst_.hiz_buffer.front); /* webgpu_hidden_world_set */
   pass.bind_resources(inst_.sphere_probes);
   pass.bind_resources(inst_.volume_probes);
   pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);

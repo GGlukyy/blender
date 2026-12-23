@@ -272,6 +272,17 @@ float4 texelFetchExtend(sampler2D samp, int2 texel, int lvl)
  * Route the bit pattern through a mutable module-scope variable so glslang
  * cannot fold it — the NaN is then produced at runtime, which WGSL allows. */
 uint g_webgpu_nan_bits = 0x7FC00000u;
+/* WebGPU has no early fragment tests: a surface shader that writes to storage images runs for hidden surfaces too.
+ * EEVEE's surface shaders set this from the HiZ, their image stores ask it. */
+bool g_webgpu_hidden_surface = false;
+void webgpu_surface_hidden_set(bool hidden)
+{
+  g_webgpu_hidden_surface = hidden;
+}
+bool webgpu_surface_is_hidden()
+{
+  return g_webgpu_hidden_surface;
+}
 #  define NAN_FLT uintBitsToFloat(g_webgpu_nan_bits)
 #else
 #  define NAN_FLT uintBitsToFloat(0x7FC00000u)

@@ -26,6 +26,25 @@ namespace eevee {
 /* CurrentLayerHiZ. */
 struct HiZ {
   [[sampler(HIZ_TEX_SLOT)]] sampler2D hiz_tx;
+
+  /* Replaces [[early_fragment_tests]] on WebGPU, for a pass that draws with DEPTH_EQUAL after a pre-pass (the HiZ is updated in
+   * between). The HiZ holds 1 - depth buffer. The margin is for WebKit, which does not guarantee the same depth in two shaders. */
+  void webgpu_hidden_surface_set(float4 frag_co)
+  {
+#ifdef GPU_WEBGPU
+    webgpu_surface_hidden_set((1.0f - frag_co.z) > texelFetch(hiz_tx, int2(frag_co.xy), 0).r + 5e-7f);
+#endif
+  }
+
+  /* Same for the world, drawn after the surfaces. */
+  void webgpu_hidden_world_set(float4 frag_co)
+  {
+#ifdef GPU_WEBGPU
+    /* 1 pixel = the dummy texture, nothing was drawn. */
+    webgpu_surface_hidden_set(textureSize(hiz_tx, 0).x > 1 &&
+                              texelFetch(hiz_tx, int2(frag_co.xy), 0).r < 1.0f);
+#endif
+  }
 };
 
 struct PreviousLayerHiZ {

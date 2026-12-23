@@ -15,6 +15,11 @@ struct RenderPassOutput {
 
   void store_color(int2 texel, int id, float4 color)
   {
+#ifdef GPU_WEBGPU
+    if (webgpu_surface_is_hidden()) {
+      return;
+    }
+#endif
     if (id >= 0) {
       imageStoreFast(rp_color_img, int3(texel, id), color);
     }
@@ -28,6 +33,11 @@ struct RenderPassOutput {
 
   void store_value(int2 texel, int id, float value)
   {
+#ifdef GPU_WEBGPU
+    if (webgpu_surface_is_hidden()) {
+      return;
+    }
+#endif
     if (id >= 0) {
       imageStoreFast(rp_value_img, int3(texel, id), float4(value));
     }

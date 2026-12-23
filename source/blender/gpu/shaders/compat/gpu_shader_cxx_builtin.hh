@@ -215,6 +215,10 @@ template<typename T> T gpu_fwidth(T) RET;
 /* Discards the output of the current fragment shader invocation and halts its execution. */
 void gpu_discard_fragment() {}
 
+/* GPU_WEBGPU only, see gpu_shader_compat_glsl.glsl. */
+void webgpu_surface_hidden_set(bool) {}
+bool webgpu_surface_is_hidden() RET;
+
 /* Geometric functions. */
 template<typename T, int D> VecBase<T, D> faceforward(VecOp<T, D>, VecOp<T, D>, VecOp<T, D>) RET;
 template<typename T, int D> VecBase<T, D> reflect(VecOp<T, D>, VecOp<T, D>) RET;

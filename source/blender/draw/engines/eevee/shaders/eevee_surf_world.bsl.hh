@@ -11,6 +11,7 @@
 
 #include "eevee_attributes_world_lib.bsl.hh" /* IWYU pragma: export */
 #include "eevee_colorspace_lib.bsl.hh"
+#include "eevee_hiz.bsl.hh"
 #include "eevee_lightprobe.bsl.hh"
 #include "eevee_nodetree_frag_lib.bsl.hh"
 #include "eevee_pipeline.bsl.hh"
@@ -40,6 +41,7 @@ void surf_world([[resource_table]] KernelGlobals &kg,
                 [[resource_table]] PipelineConstants &pipe,
                 [[resource_table]] SurfWorld &srt,
                 [[resource_table]] const LightprobeRenderData &lightprobes,
+                [[resource_table]] const HiZ &hiz_front,
                 [[resource_table]] RenderPassOutput &render_passes,
                 [[resource_table]] const Uniform &uni,
                 [[resource_table]] const draw::View &views,
@@ -48,6 +50,8 @@ void surf_world([[resource_table]] KernelGlobals &kg,
                 [[out]] SurfWorldFragOut &frag_out,
                 [[front_facing]] const bool front_face)
 {
+  hiz_front.webgpu_hidden_world_set(frag_co);
+
   const ViewMatrices view = views.get(0);
 
   ShadingData sd = init_globals(pipe, uni, interp, view, front_face, frag_co);
