@@ -76,6 +76,7 @@ class WebGPUVertexBuffer : public VertBuf {
 
  private:
   void ensure_buffer();
+  size_t texel_bind_size() const;
   /* Swap in a fresh WGPUBuffer when updating while a pass records (see impl). */
   bool cow_if_pass_open(WebGPUContext *ctx);
 };

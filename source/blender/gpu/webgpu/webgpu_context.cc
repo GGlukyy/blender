@@ -2386,7 +2386,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
         if (b.texel_buffer) {
           const int tslot = b.slot;
           const bool ok = tslot >= 0 && bound_texbuf_[tslot] != nullptr &&
-                          bound_texbuf_bytes_[tslot] == b.texel_bytes;
+                          (b.texel_bytes == 0 ? bound_texbuf_size_[tslot] != 0 : bound_texbuf_bytes_[tslot] == b.texel_bytes);
           if (!ok && tslot >= 0 && bound_texbuf_[tslot] != nullptr) {
             static int s_warn = 0;
             if (s_warn++ < 8) {
@@ -2398,7 +2398,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
             }
           }
           e.buffer = ok ? bound_texbuf_[tslot] : nullptr;
-          e.size = WGPU_WHOLE_SIZE;
+          e.size = (ok && b.texel_bytes == 0) ? bound_texbuf_size_[tslot] : WGPU_WHOLE_SIZE;
           break;
         }
         e.buffer = (b.slot >= 0) ? bound_ssbo_[b.slot] : nullptr;

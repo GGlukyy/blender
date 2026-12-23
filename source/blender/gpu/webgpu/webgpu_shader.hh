@@ -47,7 +47,7 @@ struct WgslResourceBinding {
   WGPUSamplerBindingType sampler_type = WGPUSamplerBindingType_Filtering;
   bool writable = false; /* read_write storage buffer / storage texture */
   /* SSBO that stands in for a samplerBuffer (texel buffer, see promote_texel_buffers);
-   * res_name is then the sampler's name and texel_bytes the expected element size. */
+   * res_name is then the sampler's name and texel_bytes the expected element size (0 = any float vector, the bound size tells the shader). */
   bool texel_buffer = false;
   uint8_t texel_bytes = 0;
   /* Stages whose WGSL module declares this binding (1 = vertex, 2 = fragment). Bind group layout

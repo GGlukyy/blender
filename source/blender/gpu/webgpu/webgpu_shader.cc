@@ -1085,10 +1085,10 @@ static void parse_wgsl_bindings(const std::string &wgsl,
     else if (decl.compare(0, 11, "var<storage") == 0) {
       b.kind = WgslResourceBinding::SSBO;
       b.res_name = strip_buffer_typename(type);
-      for (const char *pre : {"wgpu_tbf_", "wgpu_tbi_", "wgpu_tbu_"}) {
+      for (const char *pre : {"wgpu_tbf_", "wgpu_tbv_", "wgpu_tbi_", "wgpu_tbu_"}) {
         if (b.res_name.compare(0, 9, pre) == 0) {
           b.texel_buffer = true;
-          b.texel_bytes = (pre[7] == 'f') ? 16 : 4;
+          b.texel_bytes = (pre[7] == 'v') ? 0 : (pre[7] == 'f') ? 16 : 4;
           b.res_name.erase(0, 9);
           break;
         }
@@ -1972,7 +1972,15 @@ static void promote_int_sampler_texture(std::string &src)
  * dispatcher functions resolve (GLSL cannot pass buffer blocks as arguments, and
  * samplerBuffer is also used as a function parameter type). The backend binds the
  * vertex buffer's WGPUBuffer to the storage binding (WebGPUVertexBuffer::bind_as_texture).
- * Float buffers are read as raw uvec4 (16 B per texel), int/uint buffers as 4 B. */
+ * Float buffers are read as raw uvec4 (16 B per texel), int/uint buffers as 4 B.
+ * Kind 'v' = a float buffer whose element size is only known when it is bound (a hair / point cloud
+ * attribute is float, float2, float3 or float4; "Intercept" of the Hair Info node is float): GL and Vulkan
+ * convert from the format of the buffer. Here the bound size carries it: a multiple of 16 B + 4, 8 or 12
+ * (WebGPUVertexBuffer::bind_as_texture), so `length() % 4` = words per element, 0 = 4. */
+static bool texel_buffer_always_vec4(const std::string &name)
+{
+  return name == "curves_pos_rad_buf" || name == "ptcloud_pos_rad_tx" || name == "gp_pos_tx" || name == "gp_col_tx";
+}
 static void promote_texel_buffers(std::string &src)
 {
   if (src.find("samplerBuffer") == std::string::npos) {
@@ -1983,7 +1991,7 @@ static void promote_texel_buffers(std::string &src)
   };
   struct Global {
     std::string name;
-    char kind; /* f, i, u */
+    char kind; /* f, v, i, u */
     int binding;
   };
   std::vector<Global> globals;
@@ -2055,7 +2063,7 @@ static void promote_texel_buffers(std::string &src)
     }
     out.append(src, last, lay - last);
     out += "const int " + name + " = " + std::to_string(globals.size()) + ";";
-    globals.push_back({name, kind, binding});
+    globals.push_back({name, (kind == 'f' && !texel_buffer_always_vec4(name)) ? 'v' : kind, binding});
     last = semi + 1;
   }
   out.append(src, last, std::string::npos);
@@ -2152,10 +2160,18 @@ static void promote_texel_buffers(std::string &src)
                         const char *zero) {
     decl += std::string(ret) + " wgpu_tbfetch_" + std::string(1, kind) + "(int h, int i) {\n";
     for (size_t k = 0; k < globals.size(); k++) {
-      if (globals[k].kind != kind) {
+      if (globals[k].kind != kind && !(kind == 'f' && globals[k].kind == 'v')) {
         continue;
       }
       const std::string ks = std::to_string(k);
+      if (globals[k].kind == 'v') {
+        const std::string tb = "uintBitsToFloat(wgpu_tb_" + ks + "[o";
+        decl += "  if (h == " + ks + ") { uint n = uint(wgpu_tb_" + ks +
+                ".length()); uint s = (n & 3u) == 0u ? 4u : (n & 3u); uint o = uint(i) * s;\n    if (i < 0 || o + s > n) { return " + zero +
+                "; }\n    return vec4(" + tb + "]), s > 1u ? " + tb + " + 1u]) : 0.0, s > 2u ? " + tb + " + 2u]) : 0.0, s > 3u ? " + tb +
+                " + 3u]) : 1.0); }\n";
+        continue;
+      }
       decl += "  if (h == " + ks + ") { return uint(i) < uint(wgpu_tb_" + ks + ".length()) ? " +
               conv_open + "wgpu_tb_" + ks + "[i]" + conv_close + " : " + zero + "; }\n";
     }
@@ -2166,6 +2182,10 @@ static void promote_texel_buffers(std::string &src)
   dispatcher("uvec4", 'u', "uvec4(", ", 0u, 0u, 1u)", "uvec4(0u)");
   decl += "int wgpu_tbsize(int h) {\n";
   for (size_t k = 0; k < globals.size(); k++) {
+    if (globals[k].kind == 'v') {
+      decl += "  if (h == " + std::to_string(k) + ") { int n = int(wgpu_tb_" + std::to_string(k) + ".length()); return (n & 3) == 0 ? n / 4 : n / (n & 3); }\n";
+      continue;
+    }
     decl += "  if (h == " + std::to_string(k) + ") { return int(wgpu_tb_" + std::to_string(k) +
             ".length()); }\n";
   }

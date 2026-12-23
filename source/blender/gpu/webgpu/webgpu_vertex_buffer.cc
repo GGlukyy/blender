@@ -67,10 +67,18 @@ void WebGPUVertexBuffer::release_data()
   shadow_account();
 }
 
+/* Size to bind for a texel buffer of floats: the element size travels in it (see promote_texel_buffers). */
+size_t WebGPUVertexBuffer::texel_bind_size() const
+{
+  const size_t element = format.stride;
+  return ((this->size_used_get() + 15) & ~size_t(15)) + (element < 16 ? (element + 3) & ~size_t(3) : 0);
+}
+
 void WebGPUVertexBuffer::ensure_buffer()
 {
   const size_t needed = this->size_used_get();
-  if (buffer_ && buffer_size_ >= needed) {
+  const size_t padded = (format.attr_len == 1 && format.stride < 16) ? this->texel_bind_size() : needed;
+  if (buffer_ && buffer_size_ >= padded) {
     return;
   }
   WebGPUContext *ctx = WebGPUContext::get();
@@ -80,7 +88,7 @@ void WebGPUVertexBuffer::ensure_buffer()
   WGPUBuffer old_buffer = buffer_;
   buffer_ = nullptr;
   /* WGPU requires buffer size be a multiple of 4. */
-  buffer_size_ = (needed + 3) & ~size_t(3);
+  buffer_size_ = (padded + 3) & ~size_t(3);
   WGPUBufferDescriptor desc = {};
   desc.size = buffer_size_;
   desc.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage |
@@ -210,7 +218,9 @@ void WebGPUVertexBuffer::bind_as_texture(uint binding)
     fflush(stderr);
   }
   if (ctx) {
-    ctx->bind_texel_buffer(int(binding), wgpu_buffer(), int(GPU_vertbuf_get_format(this)->attrs[0].type.size()));
+    const int element = int(GPU_vertbuf_get_format(this)->attrs[0].type.size());
+    const bool is_vector = format.attr_len == 1 && ELEM(element, 4, 8, 12, 16) && uint(element) == format.stride;
+    ctx->bind_texel_buffer(int(binding), wgpu_buffer(), element, is_vector ? this->texel_bind_size() : 0);
   }
 }
 
