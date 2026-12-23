@@ -92,20 +92,7 @@
 
 #include "ANIM_armature.hh"
 
-#ifdef __EMSCRIPTEN__
-#  include "ED_mesh_web_occl.hh"
-#endif
-
 #include "view3d_intern.hh" /* own include */
-
-/* WEB (WebGPU) build: GPU select-ID / depth buffers cannot be read back synchronously yet
- * (no JSPI), so zbuf-based selection would always read zeros and select nothing. Fall back to
- * the geometric ("X-Ray") nearest search until async readback lands (docs/STATUS.md). */
-#ifdef __EMSCRIPTEN__
-#  define SELECT_USE_ZBUF(v3d) (false)
-#else
-#  define SELECT_USE_ZBUF(v3d) (!XRAY_FLAG_ENABLED(v3d))
-#endif
 
 // #include "BLI_time_utildefines.hh"
 
@@ -436,38 +423,6 @@ static bool edbm_backbuf_check_and_select_faces_obmode(Mesh *mesh,
 /** \name Lasso Select
  * \{ */
 
-#ifdef __EMSCRIPTEN__
-/* Web Solid-mode box/lasso/circle select: GPU select buffer unavailable, so occluded edit-mesh
- * elements are rejected with CPU ray casts (#WebOccl, one object). Null \a occ = no test (X-Ray). */
-static bool web_occ_vert_ok(const WebOccl *occ, BMVert *eve, const float screen_co[2])
-{
-  return !occ || occ->point_visible(0, eve->co, screen_co, eve, nullptr);
-}
-static bool web_occ_edge_ok(const WebOccl *occ,
-                            BMEdge *eed,
-                            const float screen_co_a[2],
-                            const float screen_co_b[2])
-{
-  if (!occ) {
-    return true;
-  }
-  return occ->point_visible(0,
-                            math::midpoint(float3(eed->v1->co), float3(eed->v2->co)),
-                            math::midpoint(float2(screen_co_a), float2(screen_co_b)),
-                            nullptr,
-                            eed);
-}
-static bool web_occ_face_ok(const WebOccl *occ, BMFace *efa, const float screen_co[2])
-{
-  if (!occ) {
-    return true;
-  }
-  float3 center;
-  BM_face_calc_center_median(efa, center);
-  return occ->point_visible(0, center, screen_co, nullptr, nullptr, efa);
-}
-#endif /* __EMSCRIPTEN__ */
-
 struct LassoSelectUserData {
   const ViewContext *vc;
   const rcti *rect;
@@ -476,11 +431,6 @@ struct LassoSelectUserData {
   Span<int2> mcoords;
   eSelectOp sel_op;
   eBezTriple_Flag select_flag;
-
-#ifdef __EMSCRIPTEN__
-  /** Web Solid mode: occlusion test, null when X-Ray. */
-  const WebOccl *occ = nullptr;
-#endif
 
   /** Only for edit-mesh selection. */
   BMesh *bm = nullptr;
@@ -773,14 +723,9 @@ static void do_lasso_select_mesh__doSelectVert(void *user_data,
 {
   LassoSelectUserData *data = static_cast<LassoSelectUserData *>(user_data);
   const bool is_select = BM_elem_flag_test(eve, BM_ELEM_SELECT);
-  bool is_inside = (BLI_rctf_isect_pt_v(data->rect_fl, screen_co) &&
+  const bool is_inside = (BLI_rctf_isect_pt_v(data->rect_fl, screen_co) &&
                           BLI_lasso_is_point_inside(
                               data->mcoords, screen_co[0], screen_co[1], IS_CLIPPED));
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_vert_ok(data->occ, eve, screen_co)) {
-    is_inside = false;
-  }
-#endif
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_vert_select_set(data->bm, eve, sel_op_result);
@@ -812,15 +757,10 @@ static void do_lasso_select_mesh__doSelectEdge_pass0(void *user_data,
   }
 
   const bool is_select = BM_elem_flag_test(eed, BM_ELEM_SELECT);
-  bool is_inside =
+  const bool is_inside =
       (is_visible && edge_fully_inside_rect(data->rect_fl, screen_co_a, screen_co_b) &&
        BLI_lasso_is_point_inside(data->mcoords, UNPACK2(screen_co_a), IS_CLIPPED) &&
        BLI_lasso_is_point_inside(data->mcoords, UNPACK2(screen_co_b), IS_CLIPPED));
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_edge_ok(data->occ, eed, screen_co_a, screen_co_b)) {
-    is_inside = false;
-  }
-#endif
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_edge_select_set(data->bm, eed, sel_op_result);
@@ -848,15 +788,10 @@ static void do_lasso_select_mesh__doSelectEdge_pass1(void *user_data,
   }
 
   const bool is_select = BM_elem_flag_test(eed, BM_ELEM_SELECT);
-  bool is_inside = (is_visible && BLI_lasso_is_edge_inside(data->mcoords,
+  const bool is_inside = (is_visible && BLI_lasso_is_edge_inside(data->mcoords,
                                                                  UNPACK2(screen_co_a),
                                                                  UNPACK2(screen_co_b),
                                                                  IS_CLIPPED));
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_edge_ok(data->occ, eed, screen_co_a, screen_co_b)) {
-    is_inside = false;
-  }
-#endif
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_edge_select_set(data->bm, eed, sel_op_result);
@@ -875,14 +810,9 @@ static void do_lasso_select_mesh__doSelectFace(void *user_data,
 {
   LassoSelectUserData *data = static_cast<LassoSelectUserData *>(user_data);
   const bool is_select = BM_elem_flag_test(efa, BM_ELEM_SELECT);
-  bool is_inside = (BLI_rctf_isect_pt_v(data->rect_fl, screen_co) &&
+  const bool is_inside = (BLI_rctf_isect_pt_v(data->rect_fl, screen_co) &&
                           BLI_lasso_is_point_inside(
                               data->mcoords, screen_co[0], screen_co[1], IS_CLIPPED));
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_face_ok(data->occ, efa, screen_co)) {
-    is_inside = false;
-  }
-#endif
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_face_select_set(data->bm, efa, sel_op_result);
@@ -909,14 +839,6 @@ static bool do_lasso_select_mesh(const ViewContext *vc,
   BLI_lasso_boundbox(&rect, mcoords);
 
   view3d_userdata_lassoselect_init(&data, vc, &rect, mcoords, sel_op);
-#ifdef __EMSCRIPTEN__
-  std::optional<WebOccl> web_occ;
-  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
-    Object *web_ob = vc->obedit;
-    web_occ.emplace(vc, Span<Object *>(&web_ob, 1));
-    data.occ = &*web_occ;
-  }
-#endif
   data.bm = bm;
 
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
@@ -935,7 +857,7 @@ static bool do_lasso_select_mesh(const ViewContext *vc,
 
   GPU_matrix_set(vc->rv3d->viewmat);
 
-  const bool use_zbuf = SELECT_USE_ZBUF(vc->v3d);
+  const bool use_zbuf = !XRAY_FLAG_ENABLED(vc->v3d);
 
   EditSelectBuf_Cache *esel = static_cast<EditSelectBuf_Cache *>(wm_userdata->data);
   if (use_zbuf) {
@@ -3801,11 +3723,6 @@ struct BoxSelectUserData {
   eSelectOp sel_op;
   eBezTriple_Flag select_flag;
 
-#ifdef __EMSCRIPTEN__
-  /** Web Solid mode: occlusion test, null when X-Ray. */
-  const WebOccl *occ = nullptr;
-#endif
-
   /** Only for edit-mesh selection. */
   BMesh *bm = nullptr;
   UVSyncSelectFromMesh *uv_selctx;
@@ -4069,12 +3986,7 @@ static void do_mesh_box_select__doSelectVert(void *user_data,
 {
   BoxSelectUserData *data = static_cast<BoxSelectUserData *>(user_data);
   const bool is_select = BM_elem_flag_test(eve, BM_ELEM_SELECT);
-  bool is_inside = BLI_rctf_isect_pt_v(data->rect_fl, screen_co);
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_vert_ok(data->occ, eve, screen_co)) {
-    is_inside = false;
-  }
-#endif
+  const bool is_inside = BLI_rctf_isect_pt_v(data->rect_fl, screen_co);
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_vert_select_set(data->bm, eve, sel_op_result);
@@ -4109,13 +4021,8 @@ static void do_mesh_box_select__doSelectEdge_pass0(void *user_data,
   }
 
   const bool is_select = BM_elem_flag_test(eed, BM_ELEM_SELECT);
-  bool is_inside = (is_visible &&
+  const bool is_inside = (is_visible &&
                           edge_fully_inside_rect(data->rect_fl, screen_co_a, screen_co_b));
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_edge_ok(data->occ, eed, screen_co_a, screen_co_b)) {
-    is_inside = false;
-  }
-#endif
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_edge_select_set(data->bm, eed, sel_op_result);
@@ -4146,12 +4053,7 @@ static void do_mesh_box_select__doSelectEdge_pass1(void *user_data,
   }
 
   const bool is_select = BM_elem_flag_test(eed, BM_ELEM_SELECT);
-  bool is_inside = (is_visible && edge_inside_rect(data->rect_fl, screen_co_a, screen_co_b));
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_edge_ok(data->occ, eed, screen_co_a, screen_co_b)) {
-    is_inside = false;
-  }
-#endif
+  const bool is_inside = (is_visible && edge_inside_rect(data->rect_fl, screen_co_a, screen_co_b));
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_edge_select_set(data->bm, eed, sel_op_result);
@@ -4169,12 +4071,7 @@ static void do_mesh_box_select__doSelectFace(void *user_data,
 {
   BoxSelectUserData *data = static_cast<BoxSelectUserData *>(user_data);
   const bool is_select = BM_elem_flag_test(efa, BM_ELEM_SELECT);
-  bool is_inside = BLI_rctf_isect_pt_v(data->rect_fl, screen_co);
-#ifdef __EMSCRIPTEN__
-  if (is_inside && !web_occ_face_ok(data->occ, efa, screen_co)) {
-    is_inside = false;
-  }
-#endif
+  const bool is_inside = BLI_rctf_isect_pt_v(data->rect_fl, screen_co);
   const int sel_op_result = ED_select_op_action_deselected(data->sel_op, is_select, is_inside);
   if (sel_op_result != -1) {
     BM_face_select_set(data->bm, efa, sel_op_result);
@@ -4195,14 +4092,6 @@ static bool do_mesh_box_select(const ViewContext *vc,
   BMesh *bm = BKE_editmesh_bmesh_get_for_write(vc->obedit);
 
   view3d_userdata_boxselect_init(&data, vc, rect, sel_op);
-#ifdef __EMSCRIPTEN__
-  std::optional<WebOccl> web_occ;
-  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
-    Object *web_ob = vc->obedit;
-    web_occ.emplace(vc, Span<Object *>(&web_ob, 1));
-    data.occ = &*web_occ;
-  }
-#endif
   data.bm = bm;
 
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
@@ -4221,7 +4110,7 @@ static bool do_mesh_box_select(const ViewContext *vc,
 
   GPU_matrix_set(vc->rv3d->viewmat);
 
-  const bool use_zbuf = SELECT_USE_ZBUF(vc->v3d);
+  const bool use_zbuf = !XRAY_FLAG_ENABLED(vc->v3d);
 
   EditSelectBuf_Cache *esel = static_cast<EditSelectBuf_Cache *>(wm_userdata->data);
   if (use_zbuf) {
@@ -4851,11 +4740,6 @@ struct CircleSelectUserData {
   float radius_squared;
   eBezTriple_Flag select_flag;
 
-#ifdef __EMSCRIPTEN__
-  /** Web Solid mode: occlusion test, null when X-Ray. */
-  const WebOccl *occ = nullptr;
-#endif
-
   /** Only for edit-mesh selection. */
   BMesh *bm = nullptr;
   UVSyncSelectFromMesh *uv_selctx = nullptr;
@@ -4893,12 +4777,7 @@ static void mesh_circle_doSelectVert(void *user_data,
 {
   CircleSelectUserData *data = static_cast<CircleSelectUserData *>(user_data);
 
-  if (len_squared_v2v2(data->mval_fl, screen_co) <= data->radius_squared
-#ifdef __EMSCRIPTEN__
-      && web_occ_vert_ok(data->occ, eve, screen_co)
-#endif
-  )
-  {
+  if (len_squared_v2v2(data->mval_fl, screen_co) <= data->radius_squared) {
     BM_vert_select_set(data->bm, eve, data->select);
     if (data->uv_selctx) {
       data->uv_selctx->vert_select_set(eve, data->select);
@@ -4915,12 +4794,7 @@ static void mesh_circle_doSelectEdge(void *user_data,
 {
   CircleSelectUserData *data = static_cast<CircleSelectUserData *>(user_data);
 
-  if (edge_inside_circle(data->mval_fl, data->radius, screen_co_a, screen_co_b)
-#ifdef __EMSCRIPTEN__
-      && web_occ_edge_ok(data->occ, eed, screen_co_a, screen_co_b)
-#endif
-  )
-  {
+  if (edge_inside_circle(data->mval_fl, data->radius, screen_co_a, screen_co_b)) {
     BM_edge_select_set(data->bm, eed, data->select);
     if (data->uv_selctx) {
       data->uv_selctx->edge_select_set(eed, data->select);
@@ -4936,12 +4810,7 @@ static void mesh_circle_doSelectFace(void *user_data,
 {
   CircleSelectUserData *data = static_cast<CircleSelectUserData *>(user_data);
 
-  if (len_squared_v2v2(data->mval_fl, screen_co) <= data->radius_squared
-#ifdef __EMSCRIPTEN__
-      && web_occ_face_ok(data->occ, efa, screen_co)
-#endif
-  )
-  {
+  if (len_squared_v2v2(data->mval_fl, screen_co) <= data->radius_squared) {
     BM_face_select_set(data->bm, efa, data->select);
     if (data->uv_selctx) {
       data->uv_selctx->face_select_set(efa, data->select);
@@ -4976,14 +4845,6 @@ static bool mesh_circle_select(const ViewContext *vc,
   std::unique_ptr<UVSyncSelectFromMesh> uv_selctx = UVSyncSelectFromMesh::create_if_needed(*ts,
                                                                                            *bm);
   data.uv_selctx = uv_selctx.get();
-#ifdef __EMSCRIPTEN__
-  std::optional<WebOccl> web_occ;
-  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
-    Object *web_ob = vc->obedit;
-    web_occ.emplace(vc, Span<Object *>(&web_ob, 1));
-    data.occ = &*web_occ;
-  }
-#endif
 
   const bool select = (sel_op != SEL_OP_SUB);
 
@@ -4992,7 +4853,7 @@ static bool mesh_circle_select(const ViewContext *vc,
   view3d_userdata_circleselect_init(&data, vc, select, mval, rad);
   data.bm = bm;
 
-  const bool use_zbuf = SELECT_USE_ZBUF(vc->v3d);
+  const bool use_zbuf = !XRAY_FLAG_ENABLED(vc->v3d);
 
   if (use_zbuf) {
     if (wm_userdata->data == nullptr) {

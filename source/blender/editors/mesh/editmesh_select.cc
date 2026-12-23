@@ -17,10 +17,8 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_bits.hh"
 #include "BLI_math_geom_c.hh"
-#include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
-#include "BLI_math_vector.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_rand_c.hh"
 #include "BLI_utildefines_stack.hh"
@@ -32,7 +30,6 @@
 #include "BKE_customdata.hh"
 #include "BKE_deform.hh"
 #include "BKE_editmesh.hh"
-#include "BKE_editmesh_bvh.hh"
 #include "BKE_layer.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_wrapper.hh"
@@ -47,9 +44,6 @@
 #include "RNA_enum_types.hh"
 
 #include "ED_mesh.hh"
-#ifdef __EMSCRIPTEN__
-#  include "ED_mesh_web_occl.hh"
-#endif
 #include "ED_object.hh"
 #include "ED_screen.hh"
 #include "ED_select_utils.hh"
@@ -71,18 +65,6 @@
 #include "DRW_select_buffer.hh"
 
 #include "mesh_intern.hh" /* Own include. */
-
-/* WEB (WebGPU) build: GPU select-ID / depth buffers cannot be read back synchronously yet
- * (no JSPI), so zbuf-based selection would always read zeros and select nothing.
- * Instead Solid mode uses the geometric ("X-Ray") nearest search plus a CPU occlusion test
- * (editmesh BVH ray casts, see #WebOccl below): verts/edges skip occluded candidates, faces are
- * picked by a ray cast under the cursor. See docs/STATUS.md. */
-#ifdef __EMSCRIPTEN__
-#  define SELECT_USE_ZBUF_VE(v3d) (false)
-#else
-#  define SELECT_USE_ZBUF_VE(v3d) (!XRAY_FLAG_ENABLED(v3d))
-#endif
-#define SELECT_USE_ZBUF(v3d) (!XRAY_FLAG_ENABLED(v3d))
 
 namespace blender {
 
@@ -388,17 +370,6 @@ static BMElem *edbm_select_id_bm_elem_get(const Span<Base *> bases,
 
 /** \} */
 
-#ifdef __EMSCRIPTEN__
-static blender::Vector<blender::Object *> web_occ_objects(const blender::Span<blender::Base *> bases)
-{
-  blender::Vector<blender::Object *> r;
-  for (blender::Base *b : bases) {
-    r.append(b->object);
-  }
-  return r;
-}
-#endif
-
 /* -------------------------------------------------------------------- */
 /** \name Find Nearest Vert/Edge/Face
  *
@@ -425,10 +396,6 @@ struct NearestVertUserData {
   bool use_select_bias;
   bool use_cycle;
   int cycle_index_prev;
-#ifdef __EMSCRIPTEN__
-  const WebOccl *occ = nullptr; /* Non-null: skip occluded candidates (Solid mode). */
-  int occ_tree = 0;
-#endif
 
   NearestVertUserData_Hit hit;
   NearestVertUserData_Hit hit_cycle;
@@ -447,14 +414,6 @@ static void findnearestvert__doClosest(void *user_data,
   if (data->use_select_bias && BM_elem_flag_test(eve, BM_ELEM_SELECT)) {
     dist_test_bias += FIND_NEAR_SELECT_BIAS;
   }
-
-#ifdef __EMSCRIPTEN__
-  if (data->occ && dist_test_bias < data->hit.dist_bias &&
-      !data->occ->point_visible(data->occ_tree, eve->co, screen_co, eve, nullptr))
-  {
-    return;
-  }
-#endif
 
   if (dist_test_bias < data->hit.dist_bias) {
     data->hit.dist_bias = dist_test_bias;
@@ -484,7 +443,7 @@ BMVert *EDBM_vert_find_nearest_ex(ViewContext *vc,
 {
   uint base_index = 0;
 
-  if (SELECT_USE_ZBUF_VE(vc->v3d)) {
+  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
     uint dist_px_manhattan_test = uint(
         ED_view3d_backbuf_sample_size_clamp(vc->region, *dist_px_manhattan_p));
     uint index;
@@ -534,20 +493,10 @@ BMVert *EDBM_vert_find_nearest_ex(ViewContext *vc,
   data.mval_fl[1] = vc->mval[1];
   data.use_select_bias = use_select_bias;
   data.use_cycle = use_cycle;
-#ifdef __EMSCRIPTEN__
-  std::optional<WebOccl> web_occ;
-  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
-    web_occ.emplace(vc, web_occ_objects(bases));
-    data.occ = &*web_occ;
-  }
-#endif
 
   for (; base_index < bases.size(); base_index++) {
     Base *base_iter = bases[base_index];
     ED_view3d_viewcontext_init_object(vc, base_iter->object);
-#ifdef __EMSCRIPTEN__
-    data.occ_tree = int(base_index);
-#endif
     BMesh *bm = BKE_editmesh_bmesh_get_for_write(base_iter->object);
     if (use_cycle && prev_select.bm == bm &&
         prev_select.elem == BM_vert_at_index_find_or_table(bm, prev_select.index))
@@ -640,10 +589,6 @@ struct NearestEdgeUserData {
   bool use_select_bias;
   bool use_cycle;
   int cycle_index_prev;
-#ifdef __EMSCRIPTEN__
-  const WebOccl *occ = nullptr; /* Non-null: skip occluded candidates (Solid mode). */
-  int occ_tree = 0;
-#endif
 
   NearestEdgeUserData_Hit hit;
   NearestEdgeUserData_Hit hit_cycle;
@@ -689,17 +634,6 @@ static void find_nearest_edge__doClosest(void *user_data,
     }
   }
 
-#ifdef __EMSCRIPTEN__
-  if (data->occ && dist_test_bias < data->hit.dist_bias) {
-    float3 co_on_edge;
-    /* Slightly inside the edge, like BMBVH_EdgeVisible, so the end verts' faces don't self-hit. */
-    interp_v3_v3v3(co_on_edge, eed->v1->co, eed->v2->co, std::clamp(fac, 0.01f, 0.99f));
-    if (!data->occ->point_visible(data->occ_tree, co_on_edge, screen_co, nullptr, eed)) {
-      return;
-    }
-  }
-#endif
-
   if (dist_test_bias < data->hit.dist_bias) {
     float screen_co_mid[2];
 
@@ -740,7 +674,7 @@ BMEdge *EDBM_edge_find_nearest_ex(ViewContext *vc,
 {
   uint base_index = 0;
 
-  if (SELECT_USE_ZBUF_VE(vc->v3d)) {
+  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
     uint dist_px_manhattan_test = uint(
         ED_view3d_backbuf_sample_size_clamp(vc->region, *dist_px_manhattan_p));
     uint index;
@@ -814,20 +748,10 @@ BMEdge *EDBM_edge_find_nearest_ex(ViewContext *vc,
   data.mval_fl[1] = vc->mval[1];
   data.use_select_bias = use_select_bias;
   data.use_cycle = use_cycle;
-#ifdef __EMSCRIPTEN__
-  std::optional<WebOccl> web_occ;
-  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
-    web_occ.emplace(vc, web_occ_objects(bases));
-    data.occ = &*web_occ;
-  }
-#endif
 
   for (; base_index < bases.size(); base_index++) {
     Base *base_iter = bases[base_index];
     ED_view3d_viewcontext_init_object(vc, base_iter->object);
-#ifdef __EMSCRIPTEN__
-    data.occ_tree = int(base_index);
-#endif
     BMesh *bm = BKE_editmesh_bmesh_get_for_write(base_iter->object);
     if (use_cycle && prev_select.bm == bm &&
         prev_select.elem == BM_edge_at_index_find_or_table(bm, prev_select.index))
@@ -964,26 +888,11 @@ BMFace *EDBM_face_find_nearest_ex(ViewContext *vc,
 {
   uint base_index = 0;
 
-  if (SELECT_USE_ZBUF(vc->v3d)) {
+  if (!XRAY_FLAG_ENABLED(vc->v3d)) {
     float dist_test;
     uint index;
     BMFace *efa;
 
-#ifdef __EMSCRIPTEN__
-    UNUSED_VARS(use_zbuf_single_px, index);
-    {
-      /* No select-ID buffer on web: the frontmost face under the cursor via editmesh BVH ray cast. */
-      const WebOccl occ(vc, web_occ_objects(bases));
-      int tree = 0;
-      efa = occ.face_under_cursor(float2(vc->mval[0], vc->mval[1]), tree);
-      index = 0;
-      dist_test = 0.0f;
-      if (efa) {
-        base_index = uint(tree);
-        ED_view3d_viewcontext_init_object(vc, bases[base_index]->object);
-      }
-    }
-#else
     {
       uint dist_px_manhattan_test = 0;
       if (*dist_px_manhattan_p != 0.0f && (use_zbuf_single_px == false)) {
@@ -1010,7 +919,6 @@ BMFace *EDBM_face_find_nearest_ex(ViewContext *vc,
         efa = nullptr;
       }
     }
-#endif
 
     if (r_efa_zbuf) {
       *r_efa_zbuf = efa;
