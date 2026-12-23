@@ -18,6 +18,9 @@
 
 #include "eevee_instance.hh"
 #include "eevee_material.hh"
+#ifdef __EMSCRIPTEN__
+#  include "../../../gpu/webgpu/webgpu_async_pipeline.hh"
+#endif
 
 namespace blender::eevee {
 
@@ -132,6 +135,11 @@ void MaterialModule::begin_sync()
   uint64_t next_update = GPU_pass_global_compilation_count();
   gpu_pass_last_update_ = gpu_pass_next_update_;
   gpu_pass_next_update_ = next_update;
+#ifdef __EMSCRIPTEN__
+  web_ready_last_ = web_ready_next_;
+  web_ready_next_ = gpu::wgpu_shader_ready_stamp_global();
+  web_sync_start_ = BLI_time_now_seconds();
+#endif
 
   material_map_.clear();
   shader_map_.clear();
@@ -162,7 +170,21 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
                                MAT_PIPE_PREPASS_FORWARD_VELOCITY,
                                MAT_PIPE_PREPASS_OVERLAP);
 
-  switch (GPU_material_status(matpass.gpumat)) {
+  GPUMaterialStatus status = GPU_material_status(matpass.gpumat);
+#ifdef __EMSCRIPTEN__
+  /* Compiled for Blender, but the browser still works on its pipelines: treat it like one in the queue. */
+  bool web_ready_now = false;
+  if (status == GPU_MAT_SUCCESS && inst_.is_viewport() && use_deferred_compilation && !is_volume) {
+    gpu::Shader *sh = GPU_material_get_shader(matpass.gpumat);
+    /* The translation to WGSL (up to 0.8 s for one shader) runs here: a little per redraw. */
+    if (gpu::wgpu_shader_is_waiting(sh, BLI_time_now_seconds() - web_sync_start_ < 0.05)) {
+      status = GPU_MAT_QUEUED;
+    }
+    web_ready_now = gpu::wgpu_shader_ready_stamp(sh) > web_ready_last_;
+  }
+#endif
+
+  switch (status) {
     case GPU_MAT_SUCCESS: {
       /* Determine optimization status for remaining compilations counter. */
       int optimization_status = GPU_material_optimization_status(matpass.gpumat);
@@ -191,6 +213,9 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
                               geometry_type == MAT_GEOM_GSPLAT;
 
   bool pass_updated = GPU_material_compilation_timestamp(matpass.gpumat) > gpu_pass_last_update_;
+#ifdef __EMSCRIPTEN__
+  pass_updated |= web_ready_now;
+#endif
 
   if (inst_.is_viewport() && use_deferred_compilation && pass_updated) {
     inst_.sampling.reset();

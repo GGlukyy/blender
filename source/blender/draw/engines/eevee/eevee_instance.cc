@@ -37,6 +37,9 @@
 #include "RE_pipeline.h"
 
 #include "eevee_instance.hh"
+#ifdef __EMSCRIPTEN__
+#  include "../../../gpu/webgpu/webgpu_async_pipeline.hh"
+#endif
 
 #include "DNA_particle_types.h"
 
@@ -493,6 +496,20 @@ void Instance::end_sync()
     sampling.reset();
   }
 
+#ifdef __EMSCRIPTEN__
+  /* The last frame missed objects (their pipelines were compiling): do not accumulate on it. */
+  if (is_viewport() && !is_viewport_image_render) {
+    if (web_skipped) {
+      sampling.reset();
+      web_skipped = false;
+    }
+    if (web_skipped_shadow) {
+      shadows.reset();
+      web_skipped_shadow = false;
+    }
+  }
+#endif
+
   velocity.end_sync();
   volume.end_sync();  /* Needs to be before shadows. */
   shadows.end_sync(); /* Needs to be before lights. */
@@ -594,7 +611,13 @@ void Instance::render_sample()
     lookdev.rotate_world();
     capture_view.render_probes();
 
+#ifdef __EMSCRIPTEN__
+    gpu::wgpu_async_pipelines_set(web_async_pipelines);
     main_view.render();
+    gpu::wgpu_async_pipelines_set(false);
+#else
+    main_view.render();
+#endif
 
     lookdev_view.render();
 
@@ -766,7 +789,22 @@ void Instance::draw_viewport()
     return;
   }
 
+#ifdef __EMSCRIPTEN__
+  web_async_pipelines = true;
   render_sample();
+  web_async_pipelines = false;
+  bool skipped_shadow = false;
+  web_skipped = gpu::wgpu_async_skipped_take(skipped_shadow);
+  web_skipped_shadow |= skipped_shadow;
+  if (web_skipped || gpu::wgpu_async_pipelines_pending() > 0) {
+    if (materials.queued_shaders_count == 0) {
+      info_append_i18n("Compiling shaders ({} remaining)", gpu::wgpu_async_pipelines_pending());
+    }
+    DRW_viewport_request_redraw();
+  }
+#else
+  render_sample();
+#endif
   velocity.step_swap();
 
   if (is_viewport_compositor_used) {

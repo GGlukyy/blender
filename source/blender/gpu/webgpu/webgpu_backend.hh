@@ -282,7 +282,9 @@ class WebGPUBackend : public GPUBackend {
       d.compute.constantCount = spec_consts.size();
       d.compute.constants = spec_consts.empty() ? nullptr : spec_consts.data();
       step("create_compute_pipeline");
-      pipe = wgpuDeviceCreateComputePipeline(ctx->device(), &d);
+      if (!ctx->compute_pipeline_request(key, sh, d)) { /* Else it compiles in the background. */
+        pipe = wgpuDeviceCreateComputePipeline(ctx->device(), &d);
+      }
       step("compute_pipeline_created");
       if (pipe_layout) {
         wgpuPipelineLayoutRelease(pipe_layout);
@@ -657,7 +659,9 @@ class WebGPUBackend : public GPUBackend {
       sh->spec_entries(sh->compute_overrides(), spec_consts);
       d.compute.constantCount = spec_consts.size();
       d.compute.constants = spec_consts.empty() ? nullptr : spec_consts.data();
-      pipe = wgpuDeviceCreateComputePipeline(ctx->device(), &d);
+      if (!ctx->compute_pipeline_request(key, sh, d)) { /* Else it compiles in the background. */
+        pipe = wgpuDeviceCreateComputePipeline(ctx->device(), &d);
+      }
       if (pipe_layout) {
         wgpuPipelineLayoutRelease(pipe_layout);
       }

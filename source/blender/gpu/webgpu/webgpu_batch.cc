@@ -1230,6 +1230,16 @@ void WebGPUBatch::record_draw(int vertex_first,
     wgpu_note_compile();
     const double t_pipe0 = emscripten_get_now();
     wgpu_hb_phase(WGPU_PH_PIPELINE);
+    if (ctx->render_pipeline_request(key, shader, rpd)) {
+      wgpu_hb_back();
+      if (pipe_layout) {
+        wgpuPipelineLayoutRelease(pipe_layout);
+      }
+      if (bgl_explicit) {
+        wgpuBindGroupLayoutRelease(bgl_explicit);
+      }
+      return;
+    }
     pipeline = wgpuDeviceCreateRenderPipeline(ctx->device(), &rpd);
     wgpu_hb_back();
     {

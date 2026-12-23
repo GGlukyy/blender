@@ -167,6 +167,12 @@ class Instance : public DrawEngine {
   bool is_image_render = false;
   /** True if the instance is created only for viewport image render. */
   bool is_viewport_image_render = false;
+#ifdef __EMSCRIPTEN__
+  /** Pipelines of the main view compile in the background (webgpu_async_pipeline.hh), the last frame left something out. */
+  bool web_async_pipelines = false;
+  bool web_skipped = false;
+  bool web_skipped_shadow = false;
+#endif
   /** True if current viewport is drawn during playback. */
   bool is_playback = false;
   /** True if current viewport is drawn during navigation operator. */

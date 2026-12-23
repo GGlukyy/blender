@@ -381,6 +381,12 @@ class MaterialModule {
 
   uint64_t gpu_pass_last_update_ = 0;
   uint64_t gpu_pass_next_update_ = 0;
+#ifdef __EMSCRIPTEN__
+  /* webgpu_async_pipeline.hh, same scheme as above. */
+  uint64_t web_ready_last_ = 0;
+  uint64_t web_ready_next_ = 0;
+  double web_sync_start_ = 0.0;
+#endif
 
  public:
   MaterialModule(Instance &inst);

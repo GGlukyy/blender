@@ -30,6 +30,7 @@
 #include "GPU_framebuffer.hh"
 #include "GPU_texture.hh"
 
+#include "webgpu_async_pipeline.hh"
 #include "webgpu_context.hh"
 #include "webgpu_shader.hh"
 #include "webgpu_shader_interface.hh"
@@ -337,8 +338,223 @@ void WebGPUContext::clear_bind_group_cache_all_contexts()
   }
 }
 
+/* --- webgpu_async_pipeline.hh --- */
+
+struct PendingPipeline {
+  uint64_t shader_uid;
+  bool failed;
+};
+/* Only the Blender thread touches these (the callbacks run there too, between two frames). */
+static std::map<std::pair<WebGPUContext *, uint64_t>, PendingPipeline> g_async_pending;
+static std::unordered_map<uint64_t, uint64_t> g_async_ready_stamp;
+static uint64_t g_async_stamp = 0;
+static bool g_async_enabled = false, g_async_skipped = false, g_async_skipped_shadow = false;
+static std::atomic<int> g_async_count = 0;
+
+void wgpu_async_pipelines_set(const bool enable)
+{
+  static const bool off = getenv("WGPU_SYNC_PIPES") != nullptr;
+  g_async_enabled = enable && !off;
+}
+bool wgpu_async_pipelines_enabled()
+{
+  return g_async_enabled;
+}
+#ifdef __EMSCRIPTEN__
+/* For the page and the tests (any thread). */
+extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_pipelines_pending()
+{
+  return g_async_count.load(std::memory_order_relaxed);
+}
+#endif
+int wgpu_async_pipelines_pending()
+{
+  return g_async_count.load(std::memory_order_relaxed);
+}
+bool wgpu_async_skipped_take(bool &r_shadow)
+{
+  const bool skipped = g_async_skipped;
+  r_shadow = g_async_skipped_shadow;
+  g_async_skipped = g_async_skipped_shadow = false;
+  return skipped;
+}
+static bool async_shader_pending(const uint64_t uid)
+{
+  for (const auto &p : g_async_pending) {
+    if (p.second.shader_uid == uid && !p.second.failed) {
+      return true;
+    }
+  }
+  return false;
+}
+bool wgpu_shader_is_waiting(Shader *shader, const bool translate)
+{
+  WebGPUShader *sh = static_cast<WebGPUShader *>(shader);
+  if (sh == nullptr) {
+    return false;
+  }
+  if (!sh->is_translated()) {
+    if (!translate) {
+      return true;
+    }
+    sh->ensure_translated();
+    g_async_ready_stamp[sh->uid] = ++g_async_stamp; /* It may have been waiting for this. */
+  }
+  return async_shader_pending(sh->uid);
+}
+uint64_t wgpu_shader_ready_stamp(Shader *shader)
+{
+  auto it = shader ? g_async_ready_stamp.find(static_cast<WebGPUShader *>(shader)->uid) : g_async_ready_stamp.end();
+  return it == g_async_ready_stamp.end() ? 0 : it->second;
+}
+uint64_t wgpu_shader_ready_stamp_global()
+{
+  return g_async_stamp;
+}
+static void async_pending_erase(const std::pair<WebGPUContext *, uint64_t> &id)
+{
+  auto it = g_async_pending.find(id);
+  if (it != g_async_pending.end()) {
+    if (!it->second.failed) {
+      g_async_count.fetch_sub(1, std::memory_order_relaxed);
+    }
+    g_async_pending.erase(it);
+  }
+}
+
+/* Whose draws may be missing for some frames: materials (EEVEE shows the default surface) and the slow passes that only feed
+ * the accumulation, which starts again after a skipped draw. Not volumes: their textures live on. */
+static bool async_allowed(const std::string &name, const bool compute)
+{
+  if (compute) {
+    return name == "eevee_film_comp";
+  }
+  return (name.compare(0, 2, "MA") == 0 && name.find("_volume_") == std::string::npos && name.find("_occupancy_") == std::string::npos) ||
+         name.compare(0, 21, "eevee_deferred_light_") == 0;
+}
+
+struct AsyncRequest {
+  std::pair<WebGPUContext *, uint64_t> id;
+  uint64_t uid;
+};
+
+/* Returns the request to start, or null with \a r_skip = the caller skips the draw (it compiles already). */
+static AsyncRequest *async_request_begin(WebGPUContext *ctx, const uint64_t key, WebGPUShader *shader, const bool compute, bool &r_skip)
+{
+  r_skip = false;
+  if (!g_async_enabled) {
+    return nullptr;
+  }
+  const std::string name = shader->name_get().c_str();
+  if (!async_allowed(name, compute)) {
+    return nullptr;
+  }
+  const std::pair<WebGPUContext *, uint64_t> id(ctx, key);
+  auto it = g_async_pending.find(id);
+  if (it != g_async_pending.end() && it->second.failed) {
+    return nullptr; /* The synchronous way reports the error. */
+  }
+  r_skip = true;
+  g_async_skipped = true;
+  g_async_skipped_shadow |= name.find("_shadow_") != std::string::npos;
+  if (it != g_async_pending.end()) {
+    return nullptr;
+  }
+  g_async_pending[id] = {shader->uid, false};
+  g_async_count.fetch_add(1, std::memory_order_relaxed);
+  return new AsyncRequest{id, shader->uid};
+}
+
+/* Runs on the Blender thread between two frames. True: the pipeline goes into the cache of the context. */
+static bool async_request_end(AsyncRequest *rq, const bool success, const int status, const WGPUStringView message)
+{
+  auto it = g_async_pending.find(rq->id);
+  /* No entry: the shader or the context is gone. */
+  if (it == g_async_pending.end() || it->second.shader_uid != rq->uid) {
+    return false;
+  }
+  if (success) {
+    async_pending_erase(rq->id);
+  }
+  else {
+    fprintf(stderr, "WGPU_ASYNC pipeline failed (%d): %.*s\n", status, int(std::min<size_t>(message.length, 200)), message.data ? message.data : "");
+    fflush(stderr);
+    it->second.failed = true;
+    g_async_count.fetch_sub(1, std::memory_order_relaxed);
+  }
+  if (!async_shader_pending(rq->uid)) {
+    g_async_ready_stamp[rq->uid] = ++g_async_stamp;
+  }
+  return success;
+}
+
+bool WebGPUContext::render_pipeline_request(const uint64_t key, WebGPUShader *shader, const WGPURenderPipelineDescriptor &desc)
+{
+  bool skip;
+  if (AsyncRequest *rq = async_request_begin(this, key, shader, false, skip)) {
+    WGPUCreateRenderPipelineAsyncCallbackInfo cb = {};
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.userdata1 = rq;
+    cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline p, WGPUStringView message, void *ud1, void *) {
+      AsyncRequest *rq = static_cast<AsyncRequest *>(ud1);
+      if (async_request_end(rq, status == WGPUCreatePipelineAsyncStatus_Success && p, int(status), message) &&
+          rq->id.first->render_pipeline_get(rq->id.second) == nullptr)
+      {
+        rq->id.first->render_pipeline_put(rq->id.second, rq->uid, p);
+      }
+      else if (p) {
+        wgpuRenderPipelineRelease(p);
+      }
+      delete rq;
+    };
+    wgpuDeviceCreateRenderPipelineAsync(device_, &desc, cb);
+  }
+  return skip;
+}
+
+bool WebGPUContext::compute_pipeline_request(const uint64_t key, WebGPUShader *shader, const WGPUComputePipelineDescriptor &desc)
+{
+  bool skip;
+  if (AsyncRequest *rq = async_request_begin(this, key, shader, true, skip)) {
+    WGPUCreateComputePipelineAsyncCallbackInfo cb = {};
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.userdata1 = rq;
+    cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline p, WGPUStringView message, void *ud1, void *) {
+      AsyncRequest *rq = static_cast<AsyncRequest *>(ud1);
+      if (async_request_end(rq, status == WGPUCreatePipelineAsyncStatus_Success && p, int(status), message) &&
+          rq->id.first->compute_pipeline_get(rq->id.second) == nullptr)
+      {
+        rq->id.first->compute_pipeline_put(rq->id.second, rq->uid, p);
+      }
+      else if (p) {
+        wgpuComputePipelineRelease(p);
+      }
+      delete rq;
+    };
+    wgpuDeviceCreateComputePipelineAsync(device_, &desc, cb);
+  }
+  return skip;
+}
+
+/* A shader (or with 0 every shader of the context) will not draw any more. */
+static void async_pending_drop(WebGPUContext *ctx, const uint64_t shader_uid)
+{
+  for (auto it = g_async_pending.begin(); it != g_async_pending.end();) {
+    if ((ctx == nullptr || it->first.first == ctx) && (shader_uid == 0 || it->second.shader_uid == shader_uid)) {
+      const std::pair<WebGPUContext *, uint64_t> id = it->first;
+      ++it;
+      async_pending_erase(id);
+    }
+    else {
+      ++it;
+    }
+  }
+}
+
 void WebGPUContext::free_shader_pipelines_all_contexts(const uint64_t shader_uid)
 {
+  async_pending_drop(nullptr, shader_uid);
+  g_async_ready_stamp.erase(shader_uid);
   for (WebGPUContext *ctx : g_all_contexts) {
     for (auto it = ctx->render_pipelines_.begin(); it != ctx->render_pipelines_.end();) {
       if (it->second.shader_uid == shader_uid) {
@@ -461,6 +677,7 @@ WebGPUContext::WebGPUContext(GHOST_IWindow * /*ghost_window*/,
 
 WebGPUContext::~WebGPUContext()
 {
+  async_pending_drop(this, 0);
   g_all_contexts.erase(std::remove(g_all_contexts.begin(), g_all_contexts.end(), this),
                        g_all_contexts.end());
   render_pass_end();

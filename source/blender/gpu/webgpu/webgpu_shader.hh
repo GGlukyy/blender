@@ -157,6 +157,10 @@ class WebGPUShader : public Shader {
   /* Run the deferred GLSL→SPIR-V→WGSL translation + WGSL metadata parsing.
    * Called at first draw/dispatch (module accessors call it too). */
   void ensure_translated();
+  bool is_translated() const
+  {
+    return translate_attempted_;
+  }
 
   const std::vector<int> &vertex_overrides() const { return vertex_overrides_; }
   const std::vector<int> &fragment_overrides() const { return fragment_overrides_; }

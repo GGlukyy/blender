@@ -766,6 +766,9 @@ class WebGPUContext : public Context {
     auto it = render_pipelines_.find(key);
     return it == render_pipelines_.end() ? nullptr : it->second.pipeline;
   }
+  /** Compile the pipeline in the background when allowed (webgpu_async_pipeline.hh). True = this draw has to be skipped. */
+  bool render_pipeline_request(uint64_t key, WebGPUShader *shader, const WGPURenderPipelineDescriptor &desc);
+  bool compute_pipeline_request(uint64_t key, WebGPUShader *shader, const WGPUComputePipelineDescriptor &desc);
   void render_pipeline_put(uint64_t key, uint64_t shader_uid, WGPURenderPipeline p)
   {
     render_pipelines_[key] = {p, shader_uid};
