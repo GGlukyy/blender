@@ -185,6 +185,7 @@ static struct {
   bool is_movie;
   int cfra_old;
   float subframe_old;
+  Object *camera_override;
 } g_web_anim = {};
 
 static bool web_anim_wanted(Scene *scene, const bool is_animation)
@@ -192,8 +193,13 @@ static bool web_anim_wanted(Scene *scene, const bool is_animation)
   return is_animation && !RE_seq_render_active(scene, &scene->r);
 }
 
-static void web_anim_start(
-    Main *bmain, Scene *scene, ViewLayer *single_layer, const int sfra, const int efra)
+static bool web_anim_start(Main *bmain,
+                           Scene *scene,
+                           ViewLayer *single_layer,
+                           Object *camera_override,
+                           const int sfra,
+                           const int efra,
+                           ReportList *reports)
 {
   g_web_anim = {true,
                 true,
@@ -205,17 +211,26 @@ static void web_anim_start(
                 std::max<int>(scene->r.frame_step, 1),
                 BKE_imtype_is_movie(scene->r.im_format.imtype),
                 scene->r.cfra,
-                scene->r.subframe};
+                scene->r.subframe,
+                camera_override};
+  G.is_break = false; /* Like render_startjob(): an Esc pressed some time before stopped the animation at its first frame. */
   if (g_web_anim.is_movie) {
     Render *re = RE_NewSceneRender(scene);
-    if (!RE_web_movie_begin(re, bmain, scene, single_layer)) {
+    RE_SetReports(re, reports);
+    const bool ok = RE_web_movie_begin(re, bmain, scene, single_layer);
+    RE_SetReports(re, nullptr);
+    if (!ok) {
       fprintf(stderr, "WGPU_FILM anim stepper: cannot open movie writer\n");
       g_web_anim.active = false;
-      return;
+      if (!BKE_reports_contain(reports, RPT_ERROR)) {
+        BKE_report(reports, RPT_ERROR, "Cannot write a video with these settings, choose an image format (PNG) or other video settings");
+      }
+      return false;
     }
   }
   fprintf(stderr, "WGPU_FILM anim stepper start %d..%d%s\n", sfra, efra, g_web_anim.is_movie ? " movie" : "");
   fflush(stderr);
+  return true;
 }
 
 void ED_render_web_anim_tick(bContext *C)
@@ -261,7 +276,11 @@ void ED_render_web_anim_tick(bContext *C)
   fprintf(stderr, "WGPU_FILM anim stepper frame %d\n", frame);
   fflush(stderr);
   RE_web_set_write_frame_numbers(true);
-  RE_RenderFrame(re, bmain, scene, g_web_anim.single_layer, nullptr, frame, 0.0f, true);
+  Object *camera = g_web_anim.camera_override;
+  if (camera && BLI_findindex(&bmain->objects, camera) < 0) {
+    camera = g_web_anim.camera_override = nullptr; /* Deleted meanwhile. */
+  }
+  RE_RenderFrame(re, bmain, scene, g_web_anim.single_layer, camera, frame, 0.0f, true);
   RE_web_set_write_frame_numbers(false);
   WM_event_add_notifier(C, NC_SCENE | ND_RENDER_RESULT, scene);
 }
@@ -342,8 +361,9 @@ static wmOperatorStatus screen_render_exec(bContext *C, wmOperator *op)
       BKE_report(op->reports, RPT_ERROR, "Cannot render, no camera");
       return OPERATOR_CANCELLED;
     }
-    web_anim_start(mainp, scene, single_layer, frame_start, frame_end);
-    return OPERATOR_FINISHED;
+    return web_anim_start(mainp, scene, single_layer, camera_override, frame_start, frame_end, op->reports) ?
+               OPERATOR_FINISHED :
+               OPERATOR_CANCELLED;
   }
 #endif
 
@@ -982,13 +1002,6 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
     return OPERATOR_CANCELLED;
   }
 
-#ifdef __EMSCRIPTEN__
-  if (web_anim_wanted(scene, is_animation) && !g_web_anim.active) {
-    web_anim_start(bmain, scene, single_layer, frame_start, frame_end);
-    return OPERATOR_FINISHED;
-  }
-#endif
-
   if (!is_animation && is_write_still && BKE_imtype_is_movie(scene->r.im_format.imtype)) {
     BKE_report(
         op->reports, RPT_ERROR, "Cannot write a single file with an animation format selected");
@@ -1021,6 +1034,15 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
 
   /* ensure at least 1 area shows result */
   area = render_view_open(C, event->xy[0], event->xy[1], op->reports);
+
+#ifdef __EMSCRIPTEN__
+  if (web_anim_wanted(scene, is_animation) && !g_web_anim.active) {
+    WM_cursor_wait(false);
+    return web_anim_start(bmain, scene, single_layer, camera_override, frame_start, frame_end, op->reports) ?
+               OPERATOR_FINISHED :
+               OPERATOR_CANCELLED;
+  }
+#endif
 
   /* job custom data */
   rj = MEM_new<RenderJob>("render job");

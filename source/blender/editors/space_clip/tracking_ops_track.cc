@@ -288,6 +288,10 @@ static void track_markers_freejob(void *tmv)
 
 static wmOperatorStatus track_markers(bContext *C, wmOperator *op, bool use_job)
 {
+#ifndef WITH_LIBMV
+  BKE_report(op->reports, RPT_ERROR, "Blender is compiled without motion tracking library");
+  return OPERATOR_CANCELLED;
+#endif
   TrackMarkersJob *tmj;
   SpaceClip *sc = CTX_wm_space_clip(C);
   MovieClip *clip = ED_space_clip_get_clip(sc);

@@ -212,8 +212,8 @@ struct SelectMap {
       const Mesh *pick_mesh = nullptr;
       if (ELEM(ob->type, OB_MESH, OB_CURVES_LEGACY, OB_SURF, OB_FONT)) {
         pick_mesh = BKE_object_get_evaluated_mesh(ob);
-        /* Edit-mode wrapper has no vertex array. */
-        if (pick_mesh && (pick_mesh->runtime->wrapper_type == ME_WRAPPER_TYPE_BMESH || pick_mesh->faces_num == 0)) {
+        /* Edit-mode wrapper has no vertex array. Only edges (Mesh > Circle) = picked by the edges, not by the box. */
+        if (pick_mesh && (pick_mesh->runtime->wrapper_type == ME_WRAPPER_TYPE_BMESH || (pick_mesh->faces_num == 0 && pick_mesh->edges_num == 0))) {
           pick_mesh = nullptr;
         }
       }

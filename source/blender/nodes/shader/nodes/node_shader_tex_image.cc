@@ -145,6 +145,11 @@ static int node_shader_gpu_tex_image(GPUMaterial *mat,
                  &col1,
                  &col2,
                  &col3);
+#ifdef __EMSCRIPTEN__
+        if (tex->extension == SHD_IMAGE_EXTENSION_CLIP) {
+          GPU_link(mat, "tex_box_web_clip", in[0].link, col1, col2, col3, &col1, &col2, &col3);
+        }
+#endif
         GPU_link(mat, "tex_box_blend", wnor, col1, col2, col3, blend, &out[0].link, &out[1].link);
         break;
       }
@@ -156,6 +161,11 @@ static int node_shader_gpu_tex_image(GPUMaterial *mat,
         GPU_link(mat, "point_texco_remap_square", *texco, texco);
         GPU_link(mat, "point_map_to_sphere", *texco, texco);
         GPU_stack_link(mat, node, gpu_node_name, in, out, gpu_image, GPU_kernel_globals());
+#ifdef __EMSCRIPTEN__
+        if (tex->extension == SHD_IMAGE_EXTENSION_CLIP) {
+          GPU_link(mat, "node_tex_image_web_clip", *texco, out[0].link, out[1].link, &out[0].link, &out[1].link);
+        }
+#endif
         break;
       }
       case SHD_PROJ_TUBE: {
@@ -166,6 +176,11 @@ static int node_shader_gpu_tex_image(GPUMaterial *mat,
         GPU_link(mat, "point_texco_remap_square", *texco, texco);
         GPU_link(mat, "point_map_to_tube", *texco, texco);
         GPU_stack_link(mat, node, gpu_node_name, in, out, gpu_image, GPU_kernel_globals());
+#ifdef __EMSCRIPTEN__
+        if (tex->extension == SHD_IMAGE_EXTENSION_CLIP) {
+          GPU_link(mat, "node_tex_image_web_clip", *texco, out[0].link, out[1].link, &out[0].link, &out[1].link);
+        }
+#endif
         break;
       }
     }

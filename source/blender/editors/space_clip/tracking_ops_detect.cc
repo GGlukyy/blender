@@ -70,6 +70,11 @@ static wmOperatorStatus detect_features_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
+#ifndef WITH_LIBMV
+  BKE_report(op->reports, RPT_ERROR, "Blender is compiled without motion tracking library");
+  return OPERATOR_CANCELLED;
+#endif
+
   if (placement != 0) {
     layer = detect_get_layer(clip);
     place_outside_layer = placement == 2;

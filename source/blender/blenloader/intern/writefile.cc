@@ -432,8 +432,8 @@ bool ZstdWriteWrap::write(const void *buf, const size_t buf_len)
 
   frames.append(std::move(task));
 #ifdef __EMSCRIPTEN__
-  /* Worker threads cannot progress while the main thread blocks joining them
-   * (browser main thread) — compress inline instead of using the task pool. */
+  /* Compress here: the background pool would keep every chunk that waits for it uncompressed in memory, and the wasm heap
+   * never shrinks again (G16 #15). */
   compress_task_run(pool, frame_p);
 #else
   BLI_task_pool_push(pool, compress_task_run, frame_p, false, nullptr);

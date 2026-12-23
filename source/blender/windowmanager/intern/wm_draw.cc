@@ -1958,7 +1958,7 @@ static void wm_web_publish_viewports(wmWindow *win)
       }
       /* Leave out the side regions drawn over the viewport (toolbar, N-panel sidebar): with region
        * overlap the WINDOW region spans under them, and a finger on a sidebar field would orbit
-       * (middle button) instead of dragging the value. Header/footer stay as before. */
+       * (middle button) instead of dragging the value. */
       rcti r = region.winrct;
       for (const ARegion &other : area->regionbase) {
         const int align = RGN_ALIGN_ENUM_FROM_MASK(other.alignment);
@@ -1967,7 +1967,9 @@ static void wm_web_publish_viewports(wmWindow *win)
         {
           continue;
         }
-        if (align == RGN_ALIGN_FLOAT) {
+        /* The tool settings (Radius, Strength…) and the brush shelf over the viewport are UI too. The header itself stays: a
+         * finger scrolls it. */
+        if (align == RGN_ALIGN_FLOAT || ELEM(other.regiontype, RGN_TYPE_TOOL_HEADER, RGN_TYPE_ASSET_SHELF, RGN_TYPE_ASSET_SHELF_HEADER)) {
           if (nh < 8) {
             holes[4 * nh + 0] = other.winrct.xmin;
             holes[4 * nh + 1] = height - other.winrct.ymax;

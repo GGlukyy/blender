@@ -452,7 +452,9 @@ void Engine::render_to_image(RenderEngine *engine, RenderLayer *render_layer, co
 
   /* Transfer depth in the last step, because if we need to render separate pass, we need original
    * untouched depth buffer. */
+#ifndef __EMSCRIPTEN__ /* A depth buffer cannot be read back in time: keep the Depth pass of the render engine. */
   render_result_z(draw_ctx, render_layer, viewname, inst, &rect);
+#endif
 }
 
 }  // namespace blender::draw::gpencil

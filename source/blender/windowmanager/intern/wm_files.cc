@@ -541,7 +541,9 @@ static void wm_init_userdef(Main *bmain)
    * silently fail. Route them all into temp fullscreen areas / the image editor
    * inside the main window. Runs after every userdef load so saved prefs can't
    * regress it. */
-  U.render_display_type = USER_RENDER_DISPLAY_SCREEN;
+  if (U.render_display_type == USER_RENDER_DISPLAY_WINDOW) {
+    U.render_display_type = USER_RENDER_DISPLAY_SCREEN;
+  }
   /* The earlier temp-fullscreen crash was the stale-GPU-context bug fixed in
    * wm_window_make_drawable (ctx_stale) — fullscreen temp areas are safe now
    * and the only way these editors can open on a single-window platform. */
@@ -549,9 +551,13 @@ static void wm_init_userdef(Main *bmain)
   U.preferences_display_type = USER_TEMP_SPACE_DISPLAY_FULLSCREEN;
   /* .blend thumbnails: camera previews read back through a canvas now (H74). The web used to
    * force USER_FILE_PREVIEW_NONE and saved preferences still carry it → back to the default
-   * (AUTO). Screenshot previews are skipped on save (see wm_file_write). */
-  if (U.file_preview_type == USER_FILE_PREVIEW_NONE) {
-    U.file_preview_type = USER_FILE_PREVIEW_AUTO;
+   * (AUTO) once (free bit 7 = done). Screenshot previews are skipped on save (see wm_file_write). */
+  constexpr eUserpref_GPU_Flag web_file_preview_done = eUserpref_GPU_Flag(1 << 7);
+  if ((U.gpu_flag & web_file_preview_done) == 0) {
+    if (U.file_preview_type == USER_FILE_PREVIEW_NONE) {
+      U.file_preview_type = USER_FILE_PREVIEW_AUTO;
+    }
+    U.gpu_flag |= web_file_preview_done;
   }
   /* GPU subdivision works since H87. Older web builds forced it off and saved that into the
    * preferences → switch it on once (free bit 6 = done), later the user's choice is kept. */
@@ -4304,9 +4310,13 @@ static wmOperatorStatus wm_web_save_download(bContext *C, wmOperator *op)
  * to the normal Blender file browser (a folder is already mounted). */
 static bool wm_web_save_intercept(bContext *C, wmOperator *op, wmOperatorStatus *r_status)
 {
+  static bool save_copy = false; /* Save Copy…: phase 2 is a new operator. */
   if (g_web_save_ready) {
     /* Phase 2: folder just mounted — open the save browser inside it. */
     g_web_save_ready = false;
+    if (save_copy) {
+      RNA_boolean_set(op->ptr, "copy", true);
+    }
     if (g_web_save_path[0]) {
       Main *bmain = CTX_data_main(C);
       char name[FILE_MAXFILE];
@@ -4327,6 +4337,8 @@ static bool wm_web_save_intercept(bContext *C, wmOperator *op, wmOperatorStatus 
     /* Phase 1: no folder mounted yet — pop the folder picker, defer the
      * browser until blender_web_file_save_at() re-invokes us (phase 2). */
     BLI_dir_create_recursive("/mnt");
+    PropertyRNA *prop_copy = RNA_struct_find_property(op->ptr, "copy");
+    save_copy = prop_copy && RNA_property_boolean_get(op->ptr, prop_copy);
     MAIN_THREAD_ASYNC_EM_ASM({
       if (typeof window !== "undefined" && window.__blenderSaveHook) {
         window.__blenderSaveHook();
@@ -4396,6 +4408,20 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
     const char *cur = BKE_main_blendfile_path(bmain);
     if (STRPREFIX(cur, "/tmp/websave/") || STRPREFIX(cur, "/uploads/") || STRPREFIX(cur, "/mnt/")) {
       return wm_web_save_download(C, op);
+    }
+  }
+  /* Chromium, after a restore: the folder of the file is not mounted any more. Ask for a place like Ctrl+S does. */
+  if (g_web_has_fsaccess && !is_save_as && !RNA_struct_property_is_set(op->ptr, "filepath")) {
+    const char *cur = BKE_main_blendfile_path(bmain);
+    char dir[FILE_MAX];
+    BLI_path_split_dir_part(cur, dir, sizeof(dir));
+    if (STRPREFIX(cur, "/mnt/") && !BLI_is_dir(dir)) {
+      wmOperatorStatus web_status;
+      if (wm_web_save_intercept(C, op, &web_status)) {
+        return web_status;
+      }
+      WM_operator_name_call(C, "WM_OT_save_as_mainfile", wm::OpCallContext::InvokeDefault, nullptr, nullptr);
+      return OPERATOR_CANCELLED;
     }
   }
 #endif

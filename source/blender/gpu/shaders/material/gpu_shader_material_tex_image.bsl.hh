@@ -200,6 +200,23 @@ void tex_box_blend(float3 N,
 
 /* H61 (web): WebGPU has no clamp-to-border sampler, Extension = Clip would act as Extend.
  * Outside the [0..1] UV square return transparent black like the border color elsewhere. */
+/* The same for the box projection, see tex_box_sample_linear() for the coordinates. */
+[[node]]
+void tex_box_web_clip(float3 texco,
+                      float4 color1,
+                      float4 color2,
+                      float4 color3,
+                      float4 &out_color1,
+                      float4 &out_color2,
+                      float4 &out_color3)
+{
+  /* Mirroring (1 - x) does not change what is inside of 0..1. */
+  const bool3 inside = bool3(texco.x >= 0.0f && texco.x <= 1.0f, texco.y >= 0.0f && texco.y <= 1.0f, texco.z >= 0.0f && texco.z <= 1.0f);
+  out_color1 = inside.y && inside.z ? color1 : float4(0.0f);
+  out_color2 = inside.x && inside.z ? color2 : float4(0.0f);
+  out_color3 = inside.x && inside.y ? color3 : float4(0.0f);
+}
+
 [[node]]
 void node_tex_image_web_clip(float3 co, float4 color, float alpha, float4 &out_color, float &out_alpha)
 {

@@ -503,7 +503,8 @@ static wmOperatorStatus sound_mixdown_exec(bContext *C, wmOperator *op)
 
 #else  /* WITH_AUDASPACE */
   (void)C;
-  (void)op;
+  BKE_report(op->reports, RPT_ERROR, "Compiled without sound support");
+  return OPERATOR_CANCELLED;
 #endif /* WITH_AUDASPACE */
   return OPERATOR_FINISHED;
 }

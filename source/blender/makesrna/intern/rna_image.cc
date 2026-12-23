@@ -623,9 +623,10 @@ static int rna_Image_pixels_get_length(const PointerRNA *ptr, int length[RNA_MAX
     length[0] = IMB_get_pixel_count(ibuf) * size_t(ibuf->channels);
 #ifdef __EMSCRIPTEN__
     /* F8 (web): wasm32 has a 4 GB address space; the float copy of a huge image (e.g. 16384^2 RGBA
-     * = 4 GB) overflows size_t and `MEM_new_array` aborts the whole app. Report it as empty instead. */
-    if (uint64_t(IMB_get_pixel_count(ibuf)) * uint64_t(ibuf->channels) * sizeof(float) >= SIZE_MAX) {
-      printf("WEB image '%s' too large for Image.pixels on web (4 GB limit)\n", ima->id.name + 2);
+     * = 4 GB) overflows size_t and `MEM_new_array` aborts the whole app. Report it as empty instead.
+     * No single allocation can be 2 GB (16384 x 8192 RGBA), 1 GB rarely fits next to the image itself. */
+    if (uint64_t(IMB_get_pixel_count(ibuf)) * uint64_t(ibuf->channels) * sizeof(float) > (1ull << 30)) {
+      printf("WEB image '%s' too large for Image.pixels on web (1 GB limit)\n", ima->id.name + 2);
       length[0] = 0;
     }
 #endif
