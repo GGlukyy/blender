@@ -2020,6 +2020,14 @@ static void wm_web_publish_viewports(wmWindow *win)
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+static bool g_web_in_draw = false;
+bool wm_web_in_draw()
+{
+  return g_web_in_draw;
+}
+#endif
+
 void wm_draw_update(bContext *C)
 {
   PRF_scope(ProfileCategory::Draw);
@@ -2031,6 +2039,9 @@ void wm_draw_update(bContext *C)
   CTX_rna_disallow_write_set_p(C, &rna_disallow_writes);
 
   GPU_context_main_lock();
+#ifdef __EMSCRIPTEN__
+  g_web_in_draw = true;
+#endif
 
   GPU_render_begin();
   GPU_render_step();
@@ -2099,6 +2110,9 @@ void wm_draw_update(bContext *C)
   }
 
   GPU_render_end();
+#ifdef __EMSCRIPTEN__
+  g_web_in_draw = false;
+#endif
   GPU_context_main_unlock();
 
   CTX_rna_disallow_write_set_p(C, nullptr);

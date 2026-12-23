@@ -34,6 +34,9 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 #include "wm.hh"
+#ifdef __EMSCRIPTEN__
+#  include "wm_draw.hh"
+#endif
 #include "wm_event_types.hh"
 
 namespace blender {
@@ -509,6 +512,13 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
                                                                   wm_job->time_step;
 
       wm_jobs_test_suspend_stop(wm, wm_job);
+#ifdef __EMSCRIPTEN__
+      /* Started while a region draws (preview panels): the job would run inside the draw and wait for the
+       * GPU main lock the draw holds, for ever. Suspended = the job timer starts it after the draw. */
+      if (wm_web_in_draw()) {
+        wm_job->suspended = true;
+      }
+#endif
 
       if (wm_job->suspended == false) {
         /* Copy to ensure proper free in end. */
