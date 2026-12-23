@@ -6,6 +6,7 @@
  * \ingroup GHOST
  */
 
+#include <atomic>
 #include <cstring>
 
 #include <emscripten/emscripten.h>
@@ -81,7 +82,20 @@ void GHOST_SystemWeb::putClipboard(const char *buffer, bool /*selection*/) const
  * Called on the page's main thread: only accumulate here, the Blender thread pushes the events. */
 static std::mutex g_tnav_mutex;
 static float g_tnav_x = 0.0f, g_tnav_y = 0.0f, g_tnav_dx = 0.0f, g_tnav_dy = 0.0f, g_tnav_mag = 0.0f;
-static bool g_tnav_dirty = false, g_tnav_shift = false;
+static bool g_tnav_dirty = false, g_tnav_shift = false, g_tnav_end = false;
+/* H89: the gesture runs. Every event is a complete operator, so nobody sets RV3D_NAVIGATING: volumes in EEVEE dropped their
+ * history in every frame (noise), Solid did not use its faster drawing. DRWContext::is_navigating() asks here. */
+static std::atomic<bool> g_tnav_active = false;
+extern "C" int blender_web_touch_nav_active()
+{
+  return g_tnav_active.load(std::memory_order_relaxed);
+}
+/* The fingers are up. */
+extern "C" EMSCRIPTEN_KEEPALIVE void blender_web_touch_nav_end()
+{
+  std::lock_guard<std::mutex> lock(g_tnav_mutex);
+  g_tnav_end = true;
+}
 
 /* `shift`: the 3D View maps plain trackpad pan to orbit, Shift + pan to move (stock keymap). */
 extern "C" EMSCRIPTEN_KEEPALIVE void blender_web_touch_nav(
@@ -298,13 +312,30 @@ bool GHOST_SystemWeb::processEvents(bool /*waitForEvent*/)
 bool GHOST_SystemWeb::processTouchNav()
 {
   static float rest_dx = 0.0f, rest_dy = 0.0f, rest_mag = 0.0f;
+  static uint64_t last_t = 0;
   float x, y, dx, dy, mag;
   bool shift;
   {
     std::lock_guard<std::mutex> lock(g_tnav_mutex);
     if (!g_tnav_dirty) {
+      /* Lifted, or the fingers rest: one more draw at full quality. */
+      if (g_tnav_active && window_ && (g_tnav_end || getMilliSeconds() - last_t > 400)) {
+        g_tnav_active = g_tnav_end = false;
+        const float dpr = float(web_dpr());
+        pushEvent(std::make_unique<GHOST_EventTrackpad>(getMilliSeconds(),
+                                                        window_,
+                                                        GHOST_kTrackpadEventMagnify,
+                                                        int32_t(g_tnav_x * dpr),
+                                                        int32_t(g_tnav_y * dpr),
+                                                        0,
+                                                        0,
+                                                        false));
+        return true;
+      }
+      g_tnav_end = false;
       return false;
     }
+    g_tnav_active = true;
     x = g_tnav_x;
     y = g_tnav_y;
     dx = g_tnav_dx;
@@ -318,7 +349,6 @@ bool GHOST_SystemWeb::processTouchNav()
     return false;
   }
   const uint64_t t = getMilliSeconds();
-  static uint64_t last_t = 0;
   if (t - last_t > 250) {
     /* New gesture: drop the sub-unit rest of the previous one. */
     rest_dx = rest_dy = rest_mag = 0.0f;

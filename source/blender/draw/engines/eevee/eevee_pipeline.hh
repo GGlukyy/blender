@@ -547,6 +547,8 @@ class VolumeLayer {
   bool has_absorption = false;
 
  private:
+  /** Index + 1, see is_first_fragment() in eevee_surf_volume. */
+  int id_;
   Instance &inst_;
 
   PassMain volume_layer_ps_ = {"Volume.Layer"};
@@ -559,7 +561,7 @@ class VolumeLayer {
   std::optional<Bounds<float2>> combined_screen_bounds_;
 
  public:
-  VolumeLayer(Instance &inst) : inst_(inst)
+  VolumeLayer(Instance &inst, int id) : id_(id), inst_(inst)
   {
     this->sync();
   }

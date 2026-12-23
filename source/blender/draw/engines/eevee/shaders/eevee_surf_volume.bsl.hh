@@ -40,8 +40,11 @@ struct SurfVolume {
    * on RG11B10/R16F, so reads come from this buffer and the images stay
    * write-only (the last store per froxel holds the accumulated value).
    * Layout: VOLUME_PROP_BUF_STRIDE floats per froxel —
-   * scatter.xyz, extinction.xyz, emission.xyz, phase, phase_weight, pad. */
-  [[storage(VOLUME_PROP_BUF_SLOT, read_write)]] float (&volume_prop_buf)[];
+   * scatter.xyz, extinction.xyz, emission.xyz, phase, phase_weight (all as uint bits),
+   * last layer that was here (first froxel of a column only, atomic). */
+  [[storage(VOLUME_PROP_BUF_SLOT, read_write)]] uint (&volume_prop_buf)[];
+  /* Index of the VolumeLayer + 1. */
+  [[push_constant]] int volume_layer_id;
 
   /* WRITE-only: reads go through volume_prop_buf (WebGPU forbids read_write
    * storage on RG11B10/R16F formats). */
@@ -50,6 +53,26 @@ struct SurfVolume {
   [[image(VOLUME_PROP_EMISSION_IMG_SLOT, write, UFLOAT_11_11_10)]] image3D out_emissive_img;
   [[image(VOLUME_PROP_PHASE_IMG_SLOT, write, SFLOAT_16)]] image3D out_phase_img;
   [[image(VOLUME_PROP_PHASE_WEIGHT_IMG_SLOT, write, SFLOAT_16)]] image3D out_phase_weight_img;
+
+  float prop_load(int index)
+  {
+    return uintBitsToFloat(volume_prop_buf[index]);
+  }
+
+  void prop_store(int index, float value)
+  {
+    volume_prop_buf[index] = floatBitsToUint(value);
+  }
+
+  /* The stencil test lets one fragment per pixel and layer through, but WebGPU has no early fragment tests: a shader that
+   * writes to storage runs for the rejected fragments too. Front and back faces added their properties twice and at the same
+   * time (streaks, too bright). */
+  bool is_first_fragment(int2 texel)
+  {
+    const int2 vts = imageSize(out_scattering_img).xy;
+    const int marker = (texel.y * vts.x + texel.x) * VOLUME_PROP_BUF_STRIDE + 11;
+    return atomicExchange(volume_prop_buf[marker], uint(volume_layer_id)) != uint(volume_layer_id);
+  }
 
   void write_froxel(int3 froxel, VolumeProperties prop)
   {
@@ -69,27 +92,28 @@ struct SurfVolume {
       /* Additive Blending. No race condition since we have a barrier between each conflicting
        * invocations. Reads go through the accumulation buffer: the images stay
        * write-only (WebGPU forbids read_write storage on these formats). */
-      prop.scattering += float3(
-          volume_prop_buf[accum + 0], volume_prop_buf[accum + 1], volume_prop_buf[accum + 2]);
-      extinction += float3(
-          volume_prop_buf[accum + 3], volume_prop_buf[accum + 4], volume_prop_buf[accum + 5]);
-      prop.emission += float3(
-          volume_prop_buf[accum + 6], volume_prop_buf[accum + 7], volume_prop_buf[accum + 8]);
-      phase.x += volume_prop_buf[accum + 9];
-      phase.y += volume_prop_buf[accum + 10];
+      prop.scattering += float3(prop_load(accum + 0), prop_load(accum + 1), prop_load(accum + 2));
+      extinction += float3(prop_load(accum + 3), prop_load(accum + 4), prop_load(accum + 5));
+      prop.emission += float3(prop_load(accum + 6), prop_load(accum + 7), prop_load(accum + 8));
+      phase.x += prop_load(accum + 9);
+      phase.y += prop_load(accum + 10);
+    }
+    else {
+      /* Nobody was here yet, see is_first_fragment(). */
+      atomicExchange(volume_prop_buf[accum + 11], 0u);
     }
 
-    volume_prop_buf[accum + 0] = prop.scattering.x;
-    volume_prop_buf[accum + 1] = prop.scattering.y;
-    volume_prop_buf[accum + 2] = prop.scattering.z;
-    volume_prop_buf[accum + 3] = extinction.x;
-    volume_prop_buf[accum + 4] = extinction.y;
-    volume_prop_buf[accum + 5] = extinction.z;
-    volume_prop_buf[accum + 6] = prop.emission.x;
-    volume_prop_buf[accum + 7] = prop.emission.y;
-    volume_prop_buf[accum + 8] = prop.emission.z;
-    volume_prop_buf[accum + 9] = phase.x;
-    volume_prop_buf[accum + 10] = phase.y;
+    prop_store(accum + 0, prop.scattering.x);
+    prop_store(accum + 1, prop.scattering.y);
+    prop_store(accum + 2, prop.scattering.z);
+    prop_store(accum + 3, extinction.x);
+    prop_store(accum + 4, extinction.y);
+    prop_store(accum + 5, extinction.z);
+    prop_store(accum + 6, prop.emission.x);
+    prop_store(accum + 7, prop.emission.y);
+    prop_store(accum + 8, prop.emission.z);
+    prop_store(accum + 9, phase.x);
+    prop_store(accum + 10, phase.y);
 
     imageStoreFast(out_scattering_img, froxel, prop.scattering.xyzz);
     imageStoreFast(out_extinction_img, froxel, extinction.xyzz);
@@ -163,6 +187,13 @@ void surf_volume([[resource_table]] KernelGlobals &kg,
                  [[front_facing]] const bool front_face)
 {
   int3 froxel = int3(int2(frag_co.xy), 0);
+
+  if (!srt.is_world) [[static_branch]] {
+    if (!srt.is_first_fragment(froxel.xy)) {
+      return;
+    }
+  }
+
   float offset = sampling.rng_1D_get(SAMPLING_VOLUME_W);
   float jitter = volume_froxel_jitter(froxel.xy, offset);
 

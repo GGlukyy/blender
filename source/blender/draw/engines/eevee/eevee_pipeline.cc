@@ -1425,6 +1425,7 @@ PassMain::Sub *VolumeLayer::material_add(const Object *ob,
 
   PassMain::Sub *pass = &material_ps_->sub(GPU_material_get_name(gpumat));
   pass->material_set(*inst_.manager, gpumat, true, inst_.anisotropic_filtering);
+  pass->push_constant("volume_layer_id", id_);
   if (GPU_material_flag_get(gpumat, GPU_MATFLAG_VOLUME_SCATTER)) {
     has_scatter = true;
   }
@@ -1552,7 +1553,7 @@ VolumeLayer *VolumePipeline::register_and_get_layer(const VolumeObjectBounds &ob
     }
   }
   /* No non-overlapping layer found. Create new one. */
-  int64_t index = layers_.append_and_get_index(std::make_unique<VolumeLayer>(inst_));
+  int64_t index = layers_.append_and_get_index(std::make_unique<VolumeLayer>(inst_, int(layers_.size()) + 1));
   (*layers_[index]).add_object_bound(object_bounds);
   return layers_[index].get();
 }

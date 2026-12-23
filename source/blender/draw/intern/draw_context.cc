@@ -2487,8 +2487,17 @@ bool DRWContext::is_playback() const
   return false;
 }
 
+#ifdef __EMSCRIPTEN__
+extern "C" int blender_web_touch_nav_active(); /* GHOST_SystemWeb.cc */
+#endif
+
 bool DRWContext::is_navigating() const
 {
+#ifdef __EMSCRIPTEN__
+  if (rv3d && blender_web_touch_nav_active()) {
+    return true;
+  }
+#endif
   return (rv3d) && (rv3d->rflag & (RV3D_NAVIGATING | RV3D_PAINTING));
 }
 

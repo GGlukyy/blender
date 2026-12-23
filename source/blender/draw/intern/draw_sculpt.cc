@@ -63,7 +63,11 @@ static Vector<SculptBatch> sculpt_batches_get_ex(const Object *ob,
   /* TODO(Miguel Pozo): Don't use global context. */
   const DRWContext *drwctx = DRW_context_get();
   RegionView3D *rv3d = drwctx->rv3d;
+#ifdef __EMSCRIPTEN__
+  const bool navigating = drwctx->is_navigating() && !drwctx->is_painting(); /* Two fingers too (H89). */
+#else
   const bool navigating = rv3d && (rv3d->rflag & RV3D_NAVIGATING);
+#endif
 
   Paint *paint = nullptr;
   if (drwctx->evil_C != nullptr) {
