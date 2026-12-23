@@ -1123,6 +1123,8 @@ PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMa
 
   PassMain::Sub *pass = get_gbuffer_subpass(blender_mat, gpumat);
   PassMain::Sub *material_pass = &pass->sub(GPU_material_get_name(gpumat));
+  material_pass->push_constant("web_thickness_from_shadow",
+                               (blender_mat->blend_flag & MA_BL_THICKNESS_FROM_SHADOW) != 0);
 #ifdef __EMSCRIPTEN__
   web_depth_equal_state_set(material_pass,
                             blender_mat,

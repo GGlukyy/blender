@@ -126,6 +126,17 @@ void amend_frag([[resource_table]] ThicknessAmend &srt,
 {
   int2 texel = int2(frag_co.xy);
 
+#ifdef GPU_WEBGPU
+  /* The stencil test does not stop this shader (no early fragment tests): it changed the thickness of every translucent
+   * material. The bits of the stencil test: transmission in the header, the option of the material in the unused component. */
+  if (!gbuffer::Header::from_data(texelFetch(srt.gbuf_header_tx, int3(texel, 0), 0).r).has_transmission()) {
+    return;
+  }
+  if (texelFetch(srt.gbuf_normal_tx, int3(texel, int(uni.pipeline_buf.gbuffer_additional_data_layer_id)), 0).g < 0.5f) {
+    return;
+  }
+#endif
+
   /* Bias the shading point position because of depth buffer precision.
    * Constant is taken from https://www.terathon.com/gdc07_lengyel.pdf. */
   constexpr float bias = 2.4e-7f;

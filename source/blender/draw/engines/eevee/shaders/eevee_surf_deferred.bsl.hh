@@ -45,6 +45,8 @@ struct SurfaceDeferred {
   [[image(GBUF_NORMAL_SLOT, write, UNORM_16_16)]] image2DArray gbuf_normal_img;
   /* Storage for additional infos that are shared across closures. */
   [[image(GBUF_HEADER_SLOT, write, UINT_32)]] uimage2DArray gbuf_header_img;
+  /* StencilBits::THICKNESS_FROM_SHADOW for WebGPU, see eevee_deferred_thickness_amend. */
+  [[push_constant]] bool web_thickness_from_shadow;
 
   void write_closure_data(int2 texel, int layer, float4 data)
   {
@@ -245,6 +247,7 @@ void surf_deferred([[resource_table]] KernelGlobals &kg,
 
   if (pipe.use_additional_data) [[static_branch]] {
     if (flag_test(gbuf.used_layers, ADDITIONAL_DATA)) {
+      gbuf.additional_info.y = float(srt.web_thickness_from_shadow);
       srt.write_normal_data(
           out_texel, uni.pipeline_buf.gbuffer_additional_data_layer_id, gbuf.additional_info);
     }

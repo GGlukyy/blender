@@ -100,6 +100,11 @@ void combine_frag([[resource_table]] Combine &srt,
 
   const gbuffer::Layers gbuf = reader.read_layers(texel);
   const uchar closure_count = gbuf.header.closure_len();
+
+#ifdef GPU_WEBGPU
+  /* The stencil test does not stop the image stores (no early fragment tests): pixels without closures in this layer. */
+  webgpu_surface_hidden_set(closure_count == 0);
+#endif
   const uint3 bin_indices = gbuf.header.bin_index_per_layer();
 
   float sum_weight = 0.0f;
