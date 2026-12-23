@@ -5,6 +5,7 @@
 #pragma once
 #include "gpu_shader_compat.hh"
 
+#ifndef GPU_WEBGPU /* 1D textures are 2D there: the overloads would be the same function twice. Nothing uses these two. */
 /* A shorthand for 1D textureSize with a zero LOD. */
 int texture_size(sampler1D sampler_1d)
 {
@@ -17,6 +18,7 @@ float4 texture_load(sampler1D sampler_1d, int x)
   const int texture_bound = texture_size(sampler_1d) - 1;
   return texelFetch(sampler_1d, clamp(x, 0, texture_bound), 0);
 }
+#endif
 
 /* A shorthand for 2D textureSize with a zero LOD. */
 int2 texture_size(sampler2D sampler_2d)
