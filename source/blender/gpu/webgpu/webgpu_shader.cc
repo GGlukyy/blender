@@ -1868,6 +1868,26 @@ static void promote_1d_samplers(std::string &src)
 
 
 
+/* WebGPU has no early fragment tests: a surface shader that writes to storage images runs for hidden surfaces too. EEVEE's
+ * surface shaders tell it from the HiZ, their image stores ask (eevee_hiz.bsl.hh). Added only to the shaders that use it: a
+ * change of the common header changes the key of every shader in the WGSL cache. */
+static void add_hidden_surface_helpers(std::string &src)
+{
+  if (src.find("webgpu_surface_") == std::string::npos) {
+    return;
+  }
+  const std::string anchor = "uint g_webgpu_nan_bits = 0x7FC00000u;\n"; /* gpu_shader_compat_glsl.glsl */
+  const size_t pos = src.find(anchor);
+  if (pos == std::string::npos) {
+    fprintf(stderr, "WGPU_SHADER hidden surface helpers: anchor not found\n");
+    return;
+  }
+  src.insert(pos + anchor.size(),
+             "bool g_webgpu_hidden_surface = false;\n"
+             "void webgpu_surface_hidden_set(bool hidden) { g_webgpu_hidden_surface = hidden; }\n"
+             "bool webgpu_surface_is_hidden() { return g_webgpu_hidden_surface; }\n");
+}
+
 /* `texture(intSampler2D, uv)` -> `wgpu_texint(intSampler2D, uv)` (see the prelude helpers). */
 static void promote_int_sampler_texture(std::string &src)
 {
@@ -2292,6 +2312,7 @@ void WebGPUShader::ensure_translated()
     }
     if (!vertex_src_.empty()) {
       promote_1d_samplers(vertex_src_);
+      add_hidden_surface_helpers(vertex_src_);
       promote_int_sampler_texture(vertex_src_);
       promote_texel_buffers(vertex_src_);
       if (!wgsl_cache_get("v", vertex_src_, vertex_wgsl_)) {
@@ -2304,6 +2325,7 @@ void WebGPUShader::ensure_translated()
     }
     if (!fragment_src_.empty()) {
       promote_1d_samplers(fragment_src_);
+      add_hidden_surface_helpers(fragment_src_);
       promote_int_sampler_texture(fragment_src_);
       promote_texel_buffers(fragment_src_);
       if (!wgsl_cache_get("f", fragment_src_, fragment_wgsl_)) {
@@ -2317,6 +2339,7 @@ void WebGPUShader::ensure_translated()
   }
   else {
     promote_1d_samplers(compute_src_);
+      add_hidden_surface_helpers(compute_src_);
       promote_int_sampler_texture(compute_src_);
       promote_texel_buffers(compute_src_);
     if (!wgsl_cache_get("c", compute_src_, compute_wgsl_)) {

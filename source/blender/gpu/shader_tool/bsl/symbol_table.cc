@@ -1072,7 +1072,7 @@ vector<SymbolTable::BuiltinFunc> SymbolTable::generate_all_builtin_functions()
   }
 
   functions.push_back({void_cls, "gpu_discard_fragment", {}});
-  /* gpu_shader_compat_glsl.glsl, GPU_WEBGPU only. */
+  /* GPU_WEBGPU only, see add_hidden_surface_helpers(). */
   functions.push_back({void_cls, "webgpu_surface_hidden_set", {bool_cls}});
   functions.push_back({bool_cls, "webgpu_surface_is_hidden", {}});
   functions.push_back({void_cls, "barrier", {}});

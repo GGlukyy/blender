@@ -215,7 +215,7 @@ template<typename T> T gpu_fwidth(T) RET;
 /* Discards the output of the current fragment shader invocation and halts its execution. */
 void gpu_discard_fragment() {}
 
-/* GPU_WEBGPU only, see gpu_shader_compat_glsl.glsl. */
+/* GPU_WEBGPU only, see add_hidden_surface_helpers(). */
 void webgpu_surface_hidden_set(bool) {}
 bool webgpu_surface_is_hidden() RET;
 
