@@ -189,6 +189,9 @@ void spatial_main([[resource_table]] DenoiseSpatial &srt,
     float4 ray_radiance2 = imageLoad(srt.ray_radiance_img, texel_nearest + int2(1, 0));
     float4 ray_radiance3 = imageLoad(srt.ray_radiance_img, texel_nearest + int2(0, 0));
 
+    /* The alpha sums the weights: 1 when loaded from the upstream R11G11B10 format, not from the web's RGBA16F. */
+    ray_radiance0.a = ray_radiance1.a = ray_radiance2.a = ray_radiance3.a = 1.0f;
+
     float4 weights = ray_validity * bilinear_weights * bilateral_weights;
 
     float4 radiance;
