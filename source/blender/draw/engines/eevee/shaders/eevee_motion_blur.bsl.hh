@@ -371,6 +371,9 @@ struct Resources {
     /* We can load velocity without velocity_resolve() since we resolved during the flatten pass.
      */
     float4 velocity = velocity::unpack(texture(velocity_tx, uv));
+    if (motion_blur_buf.velocity_is_rg != 0.0f) {
+      velocity = velocity.xyxy;
+    }
     return velocity * float2(textureSize(velocity_tx, 0)).xyxy * motion_blur_buf.motion_scale.xxyy;
   }
 

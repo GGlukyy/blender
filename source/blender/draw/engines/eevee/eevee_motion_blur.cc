@@ -231,6 +231,7 @@ void MotionBlurModule::render(View &view, gpu::Texture **input_tx, gpu::Texture 
   /* Second motion vector is stored inverted. */
   data_.motion_scale.y = -data_.motion_scale.y;
   data_.target_size_inv = 1.0f / float2(extent);
+  data_.velocity_is_rg = inst_.render_buffers.vector_tx_format() == gpu::TextureFormat::SFLOAT_16_16 ? 1.0f : 0.0f;
 
   if (inst_.camera.is_panoramic()) {
     float overscan = inst_.camera.data_get().panoramic_view_overscan;

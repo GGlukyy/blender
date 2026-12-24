@@ -29,7 +29,8 @@ struct [[host_shared]] MotionBlurData {
    * panoramic cameras, to the render extent's diagonal otherwise. */
   float motion_max_offset_px;
 
-  float _pad1;
+  /** WebGPU has no texture swizzle: 1 = the velocity texture of the viewport is RG, its next motion is the previous one. */
+  float velocity_is_rg;
   float _pad2;
 };
 
