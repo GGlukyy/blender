@@ -10,6 +10,7 @@
 
 #include "BKE_node.hh"
 
+#include "GPU_context.hh"
 #include "GPU_material.hh"
 
 #include "UI_interface_layout.hh"
@@ -36,6 +37,15 @@ static int node_shader_gpu_wireframe(GPUMaterial *mat,
                                      GPUNodeStack *in,
                                      GPUNodeStack *out)
 {
+  if (GPU_backend_get_type() == GPU_BACKEND_WEBGPU) {
+    /* No barycentric coordinates in shaders: from an attribute of the mesh. */
+    GPUNodeLink *corner = GPU_attribute(mat, CD_AUTO_FROM_NAME, GPU_TRIANGLE_CORNER_ATTR);
+    if (node->custom1) {
+      return GPU_stack_link(
+          mat, node, "node_wireframe_screenspace_attribute", in, out, corner, GPU_kernel_globals(), GPU_shading_data());
+    }
+    return GPU_stack_link(mat, node, "node_wireframe_attribute", in, out, corner, GPU_shading_data());
+  }
   GPU_material_flag_set(mat, GPU_MATFLAG_BARYCENTRIC);
   /* node->custom1 is use_pixel_size */
   if (node->custom1) {

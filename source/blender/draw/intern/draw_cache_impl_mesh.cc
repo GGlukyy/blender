@@ -243,6 +243,11 @@ static void mesh_cd_calc_used_gpu_layers(const Object &object,
         continue;
       }
 
+      if (name == GPU_TRIANGLE_CORNER_ATTR) {
+        drw_attributes_add_request(r_attributes, name);
+        continue;
+      }
+
       const std::optional<bke::AttributeMetaData> meta_data = lookup_meta_data(mesh, name);
       if (!meta_data) {
         continue;

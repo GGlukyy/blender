@@ -6,11 +6,13 @@
  * \ingroup draw
  */
 
+#include "BLI_math_geom.hh"
 #include "BLI_string.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_attribute_legacy_convert.hh"
 #include "BKE_attribute_math.hh"
+#include "BKE_editmesh.hh"
 #include "BKE_mesh.hh"
 
 #include "attribute_convert.hh"
@@ -18,6 +20,7 @@
 #include "draw_subdivision.hh"
 #include "extract_mesh.hh"
 
+#include "GPU_material.hh"
 #include "GPU_vertex_buffer.hh"
 
 namespace blender::draw {
@@ -192,10 +195,103 @@ static gpu::VertBufPtr extract_attribute_data(const MeshRenderData &mr,
   return copy_to_corners_gpu(mr, cache, attr.domain, *src, format);
 }
 
+/**
+ * #GPU_TRIANGLE_CORNER_ATTR: every corner gets one of three colors so that all triangles of its face have all three. Interpolated
+ * over a triangle they are its barycentric coordinates (in any order), which WebGPU does not have.
+ */
+static void triangle_corner_colors(const Span<int3> tris, const int corner_start, MutableSpan<int8_t> colors)
+{
+  colors.fill(-1);
+  /* The triangles of a face touch each other at edges: start with one, go on with those that have one corner left. */
+  bool changed = true;
+  bool first = true;
+  while (changed) {
+    changed = false;
+    for (const int3 &tri : tris) {
+      int8_t *c[3] = {&colors[tri[0] - corner_start], &colors[tri[1] - corner_start], &colors[tri[2] - corner_start]};
+      const int missing = (*c[0] < 0) + (*c[1] < 0) + (*c[2] < 0);
+      if (first) {
+        *c[0] = 0;
+        *c[1] = 1;
+        *c[2] = 2;
+        first = false;
+        changed = true;
+      }
+      else if (missing == 1) {
+        for (const int i : IndexRange(3)) {
+          if (*c[i] < 0) {
+            *c[i] = 3 - *c[(i + 1) % 3] - *c[(i + 2) % 3];
+          }
+        }
+        changed = true;
+      }
+    }
+  }
+}
+
+static uint32_t triangle_corner_color_to_vbo(const int8_t color)
+{
+  return 0xFF000000u | (0xFFu << (8 * std::max<int>(color, 0)));
+}
+
+static gpu::VertBufPtr extract_triangle_corners(const MeshRenderData &mr, const DRWSubdivCache *subdiv_cache)
+{
+  char attr_name[32], attr_safe_name[GPU_MAX_SAFE_ATTR_NAME];
+  GPU_vertformat_safe_attr_name(GPU_TRIANGLE_CORNER_ATTR, attr_safe_name, GPU_MAX_SAFE_ATTR_NAME);
+  SNPRINTF(attr_name, "a%s", attr_safe_name);
+  const GPUVertFormat format = GPU_vertformat_from_attribute(attr_name, gpu::VertAttrType::UNORM_8_8_8_8);
+  if (subdiv_cache) {
+    gpu::VertBufPtr vbo = vbo_create(format, subdiv_cache->num_subdiv_loops);
+    MutableSpan<uint32_t> data = vbo->data<uint32_t>();
+    threading::parallel_for(data.index_range(), 65536, [&](const IndexRange range) {
+      for (const int64_t i : range) {
+        /* Quads, the triangles are (0, 1, 2) and (0, 2, 3). */
+        const int8_t colors[4] = {0, 1, 2, 1};
+        data[i] = triangle_corner_color_to_vbo(colors[i % 4]);
+      }
+    });
+    return vbo;
+  }
+  gpu::VertBufPtr vbo = vbo_create(format, mr.corners_num);
+  MutableSpan<uint32_t> data = vbo->data<uint32_t>();
+  threading::parallel_for(IndexRange(mr.faces_num), 2048, [&](const IndexRange range) {
+    Vector<int8_t, 64> colors;
+    Vector<int3, 64> bm_tris;
+    for (const int face_index : range) {
+      IndexRange corners;
+      Span<int3> tris;
+      if (mr.extract_type == MeshExtractType::BMesh) {
+        const BMFace &face = *BM_face_at_index(mr.bm, face_index);
+        corners = IndexRange(BM_elem_index_get(BM_FACE_FIRST_LOOP(&face)), face.len);
+        bm_tris.clear();
+        for (const std::array<BMLoop *, 3> &tri :
+             mr.edit_bmesh->looptris.as_span().slice(poly_to_tri_count(face_index, corners.start()), face.len - 2))
+        {
+          bm_tris.append(int3(BM_elem_index_get(tri[0]), BM_elem_index_get(tri[1]), BM_elem_index_get(tri[2])));
+        }
+        tris = bm_tris;
+      }
+      else {
+        corners = mr.faces[face_index];
+        tris = mr.mesh->corner_tris().slice(poly_to_tri_count(face_index, corners.start()), corners.size() - 2);
+      }
+      colors.resize(corners.size());
+      triangle_corner_colors(tris, corners.start(), colors);
+      for (const int i : colors.index_range()) {
+        data[corners[i]] = triangle_corner_color_to_vbo(colors[i]);
+      }
+    }
+  });
+  return vbo;
+}
+
 gpu::VertBufPtr extract_attribute(const MeshRenderData &mr,
                                   MeshBufferCache &cache,
                                   const StringRef name)
 {
+  if (name == GPU_TRIANGLE_CORNER_ATTR) {
+    return extract_triangle_corners(mr, nullptr);
+  }
   if (mr.extract_type == MeshExtractType::BMesh) {
     const BMDataLayerLookup attr = BM_data_layer_lookup(*mr.bm, name);
     if (!attr) {
@@ -218,6 +314,9 @@ gpu::VertBufPtr extract_attribute_subdiv(const MeshRenderData &mr,
                                          const StringRef name)
 {
   BLI_assert(mr.corners_num == subdiv_cache.mesh->corners_num);
+  if (name == GPU_TRIANGLE_CORNER_ATTR) {
+    return extract_triangle_corners(mr, &subdiv_cache);
+  }
 
   /* Extract the attribute on the coarse face corners, to be interpolated to the subdivided face
    * corners. The compute shader only expects floats. */

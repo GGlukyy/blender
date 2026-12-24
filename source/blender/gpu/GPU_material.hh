@@ -626,6 +626,8 @@ GPUNodeLink *GPU_uniform(const bool *num);
 GPUNodeLink *GPU_constant(const GPUNodeStack &stack);
 GPUNodeLink *GPU_uniform(const GPUNodeStack &stack);
 GPUNodeLink *GPU_attribute(GPUMaterial *mat, eCustomDataType type, const char *name);
+/** Generated attribute of meshes, barycentric coordinates for the Wireframe node on WebGPU (#extract_triangle_corners). */
+#define GPU_TRIANGLE_CORNER_ATTR ".web_triangle_corner"
 /**
  * Add a GPU attribute that refers to the default color attribute on a geometry.
  * The name, type, and domain are unknown and do not depend on the material.
