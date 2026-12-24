@@ -234,6 +234,8 @@ void WebGPUStorageBuf::copy_sub(VertBuf *src, uint dst_offset, uint src_offset, 
   ctx->copy_buffer(src_buffer, src_offset, buffer_, dst_offset, copy_size);
 }
 
+bool wgpu_canvas_read_buffer(WGPUDevice dev, WGPUBuffer buf, size_t size, void *dst); /* webgpu_context.cc */
+
 void WebGPUStorageBuf::read(void *data)
 {
   if (data == nullptr) {
@@ -245,6 +247,12 @@ void WebGPUStorageBuf::read(void *data)
      * buffer, block on the map (JSPI / WaitAny — same path as select-id
      * picks). Falls back to the host mirror on map failure. */
     ctx->flush_if_pass_open("ssbo_read");
+    if (wgpu_canvas_read_buffer(ctx->device(), buffer_, size_in_bytes_, data)) {
+      if (data_ && data_ != data) {
+        memcpy(data_, data, size_in_bytes_); /* Keep the host mirror coherent. */
+      }
+      return;
+    }
     const size_t asz = (size_in_bytes_ + 3) & ~size_t(3);
     if (read_staging_ != nullptr && read_staging_size_ != asz) {
       wgpu_buffer_free(read_staging_);

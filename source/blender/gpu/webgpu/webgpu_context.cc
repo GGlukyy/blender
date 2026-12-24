@@ -3585,6 +3585,43 @@ EM_JS(int, wgpu_canvas_read_js, (int devp, int texp, int x, int y, int w, int h,
   }
 });
 
+/* First `size` bytes of a GPU buffer (needs COPY_SRC, the buffer is padded to 4 bytes). */
+EM_JS(int, wgpu_canvas_read_buffer_js, (int devp, int bufp, double size, void *outp), {
+  try {
+    var dev = WebGPU.getJsObject(devp), buf = WebGPU.getJsObject(bufp);
+    /* Parts of at most 1024 rows of 1024 words. */
+    for (var done = 0; done < size;) {
+      var n = Math.min((size - done + 3) >> 2, 1024 * 1024), W = Math.min(n, 1024), full = Math.floor(n / W), rem = n % W, H = full + (rem ? 1 : 0);
+      var tmp = dev.createTexture({size : [W, H], format : 'r32uint', label : 'canvas_read_buf',
+                                   usage : GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+      try {
+        var enc = dev.createCommandEncoder();
+        if (full > 1) {
+          enc.copyBufferToTexture({buffer : buf, offset : done, bytesPerRow : W * 4, rowsPerImage : full}, {texture : tmp}, [W, full, 1]);
+        }
+        else {
+          enc.copyBufferToTexture({buffer : buf, offset : done}, {texture : tmp}, [W, 1, 1]);
+        }
+        if (rem) {
+          enc.copyBufferToTexture({buffer : buf, offset : done + full * W * 4}, {texture : tmp, origin : [0, full, 0]}, [rem, 1, 1]);
+        }
+        dev.queue.submit([enc.finish()]);
+        var bytes = Module.__wgpuCanvasEncode(dev, tmp.createView(), W, H, true);
+      }
+      finally {
+        tmp.destroy();
+      }
+      (HEAPU8.buffer === wasmMemory.buffer ? HEAPU8 : new Uint8Array(wasmMemory.buffer)).set(bytes.subarray(0, Math.min(n * 4, size - done)), outp + done);
+      done += n * 4;
+    }
+    return 1;
+  }
+  catch (e) {
+    console.error('WGPU_CANVAS_READ buffer failed ' + e);
+    return 0;
+  }
+});
+
 static bool wgpu_read_canvas_sync(
     WGPUDevice dev, WGPUTexture tex, int x, int y, int w, int h, int layer, int mip, float *r_rgba)
 {
@@ -3592,6 +3629,16 @@ static bool wgpu_read_canvas_sync(
   return wgpu_canvas_read_js(int(intptr_t(dev)), int(intptr_t(tex)), x, y, w, h, layer, mip, r_rgba) != 0;
 }
 
+
+/* #StorageBuf::read inside of a #wgpu_canvas_read_scope (light probe bake). Elsewhere the callers get what the CPU wrote. */
+bool wgpu_canvas_read_buffer(WGPUDevice dev, WGPUBuffer buf, const size_t size, void *dst)
+{
+  if (g_canvas_read_scope <= 0 || dev == nullptr || buf == nullptr || dst == nullptr) {
+    return false;
+  }
+  wgpu_canvas_read_init_js();
+  return wgpu_canvas_read_buffer_js(int(intptr_t(dev)), int(intptr_t(buf)), double(size), dst) != 0;
+}
 
 bool WebGPUContext::read_color_sync(WGPUTexture tex,
                                     WGPUTextureFormat fmt,

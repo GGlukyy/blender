@@ -9,7 +9,8 @@
 namespace eevee::surfel {
 
 struct Resources {
-  [[image(0, read_write, SINT_32)]] iimage3DAtomic cluster_list_img;
+  /* List start per irradiance sample (WebGPU has no image atomics, see #cluster_list_index). */
+  [[storage(0, read_write)]] int (&cluster_list_buf)[];
 };
 
 /**
@@ -19,7 +20,7 @@ struct Resources {
  *
  * Dispatch 1 thread per surfel.
  */
-[[compute, local_size(SURFEL_GROUP_SIZE), texture_atomic]]
+[[compute, local_size(SURFEL_GROUP_SIZE)]]
 void build_cluster([[resource_table]] Resources &srt,
                    [[resource_table]] SurfelData &surfels,
                    [[global_invocation_id]] const uint3 global_id)
@@ -30,15 +31,16 @@ void build_cluster([[resource_table]] Resources &srt,
   }
 
   int3 cluster = eevee::surfel::cluster_index_get(
-      imageSize(srt.cluster_list_img),
+      surfels.capture_info_buf.irradiance_grid_size,
       surfels.capture_info_buf.irradiance_grid_world_to_local,
       surfels.surfel_buf[surfel_index].position);
   /* For debugging. */
   surfels.surfel_buf[surfel_index].cluster_id = cluster.x + cluster.y * 1000 + cluster.z * 1000000;
-  /* NOTE: We only need to init the `cluster_list_img` to -1 for the whole list to be valid since
+  /* NOTE: We only need to init the `cluster_list_buf` to -1 for the whole list to be valid since
    * every surfel will load its `next` value from the list head. */
-  surfels.surfel_buf[surfel_index].next = imageAtomicExchange(
-      srt.cluster_list_img, cluster, surfel_index);
+  int list_index = cluster_list_index(surfels.capture_info_buf.irradiance_grid_size, cluster);
+  surfels.surfel_buf[surfel_index].next = atomicExchange(srt.cluster_list_buf[list_index],
+                                                         surfel_index);
 }
 
 }  // namespace eevee::surfel

@@ -893,29 +893,29 @@ static bool glsl_to_wgsl(const std::string &glsl_in,
  * strip a leading '_' (block prefix), a trailing '_atomic' (Tint's atomics
  * transform clones structs with atomic members under that suffix), and a
  * trailing '_<digits>' (Tint dedup). */
+static std::string strip_digit_suffix(std::string t)
+{
+  const size_t u = t.rfind('_');
+  if (u != std::string::npos && u + 1 < t.size() &&
+      std::all_of(t.begin() + u + 1, t.end(), [](const char c) { return isdigit((unsigned char)c); }))
+  {
+    t.erase(u);
+  }
+  return t;
+}
+
 static std::string strip_buffer_typename(std::string t)
 {
   if (!t.empty() && t[0] == '_') {
     t.erase(0, 1);
   }
-  size_t u = t.rfind('_');
-  if (u != std::string::npos && u + 1 < t.size()) {
-    bool all_digits = true;
-    for (size_t i = u + 1; i < t.size(); i++) {
-      if (!isdigit((unsigned char)t[i])) {
-        all_digits = false;
-        break;
-      }
-    }
-    if (all_digits) {
-      t.erase(u);
-    }
-  }
+  t = strip_digit_suffix(t);
   const std::string atomic_sfx = "_atomic";
   if (t.size() > atomic_sfx.size() &&
       t.compare(t.size() - atomic_sfx.size(), atomic_sfx.size(), atomic_sfx) == 0)
   {
-    t.erase(t.size() - atomic_sfx.size());
+    /* The atomic variant of a renamed type: `capture_info_buf_1_atomic`. */
+    t = strip_digit_suffix(t.substr(0, t.size() - atomic_sfx.size()));
   }
   return t;
 }

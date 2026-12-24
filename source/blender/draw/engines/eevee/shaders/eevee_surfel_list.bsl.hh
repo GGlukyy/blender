@@ -28,7 +28,7 @@ int list_index_get(const ViewMatrices view, int2 ray_grid_size, float3 P, float 
 }
 
 /**
- * Return the corresponding cluster index in the `cluster_list_tx` for a given world position.
+ * Return the corresponding cluster index in the `cluster_list_buf` for a given world position.
  * It will clamp any coordinate outside valid bounds to nearest cluster.
  */
 int3 cluster_index_get(int3 cluster_grid_size, float4x4 irradiance_grid_world_to_local, float3 P)
@@ -37,6 +37,12 @@ int3 cluster_index_get(int3 cluster_grid_size, float4x4 irradiance_grid_world_to
   int3 cluster_index = int3(lP * float3(cluster_grid_size));
   cluster_index = clamp(cluster_index, int3(0), cluster_grid_size - 1);
   return cluster_index;
+}
+
+/** Position of a cluster in `cluster_list_buf`. */
+int cluster_list_index(int3 cluster_grid_size, int3 cluster)
+{
+  return cluster.x + cluster_grid_size.x * (cluster.y + cluster_grid_size.y * cluster.z);
 }
 
 namespace list::prepare {

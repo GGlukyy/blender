@@ -825,7 +825,7 @@ void IrradianceBake::sync()
     pass.shader_set(inst_.shaders.static_shader_get(SURFEL_CLUSTER_BUILD));
     pass.bind_ssbo(SURFEL_BUF_SLOT, &surfels_buf_);
     pass.bind_ssbo(CAPTURE_BUF_SLOT, &capture_info_buf_);
-    pass.bind_image("cluster_list_img", &cluster_list_tx_);
+    pass.bind_ssbo("cluster_list_buf", &cluster_list_buf_);
     pass.barrier(GPU_BARRIER_SHADER_STORAGE);
     pass.dispatch(&dispatch_per_surfel_);
     pass.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_TEXTURE_FETCH);
@@ -942,7 +942,7 @@ void IrradianceBake::sync()
     pass.bind_ssbo(CAPTURE_BUF_SLOT, &capture_info_buf_);
     pass.bind_ssbo("list_start_buf", &list_start_buf_);
     pass.bind_ssbo("list_info_buf", &list_info_buf_);
-    pass.bind_image("cluster_list_img", &cluster_list_tx_);
+    pass.bind_ssbo("cluster_list_buf", &cluster_list_buf_);
     pass.bind_image("virtual_offset_img", &virtual_offset_tx_);
     pass.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_SHADER_IMAGE_ACCESS);
     pass.dispatch(&dispatch_per_grid_sample_);
@@ -1290,12 +1290,9 @@ void IrradianceBake::clusters_build()
   if (max_virtual_offset_ == 0.0f) {
     return;
   }
-  eGPUTextureUsage texture_usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
-                                   GPU_TEXTURE_USAGE_ATOMIC;
-
-  cluster_list_tx_.ensure_3d(
-      gpu::TextureFormat::SINT_32, capture_info_buf_.irradiance_grid_size, texture_usage);
-  cluster_list_tx_.clear(int4(-1));
+  const int3 grid_size = capture_info_buf_.irradiance_grid_size;
+  cluster_list_buf_.resize(ceil_to_multiple_u(grid_size.x * grid_size.y * grid_size.z, 4));
+  GPU_storagebuf_clear(cluster_list_buf_, -1);
   /* View is not important here. It is only for validation. */
   inst_.manager->submit(surfel_cluster_build_ps_, view_z_);
 }
@@ -1308,9 +1305,6 @@ void IrradianceBake::irradiance_offset()
   }
 
   inst_.manager->submit(irradiance_offset_ps_, view_z_);
-
-  /* Not needed after this point. */
-  cluster_list_tx_.free();
 }
 
 void IrradianceBake::raylists_build()

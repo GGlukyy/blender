@@ -71,12 +71,13 @@ struct VolumeOffset {
   [[storage(0, read)]] const int (&list_start_buf)[];
   [[storage(6, read)]] const SurfelListInfoData &list_info_buf;
 
-  [[image(0, read, SINT_32)]] const iimage3DAtomic cluster_list_img;
+  [[storage(1, read)]] const int (&cluster_list_buf)[];
   [[image(1, read_write, SFLOAT_16_16_16_16)]] image3D virtual_offset_img;
 
   int find_closest_surfel(int3 grid_coord, float3 P)
   {
-    int surfel_first = imageLoad(cluster_list_img, grid_coord).r;
+    int surfel_first = cluster_list_buf[eevee::surfel::cluster_list_index(
+        surfels.capture_info_buf.irradiance_grid_size, grid_coord)];
     float search_radius_sqr = square(surfels.capture_info_buf.max_virtual_offset +
                                      surfels.capture_info_buf.min_distance_to_surface);
 
@@ -129,7 +130,8 @@ struct VolumeOffset {
   float compute_offset_length(int3 grid_coord, float3 P, float3 offset_direction)
   {
 
-    int surfel_first = imageLoad(cluster_list_img, grid_coord).r;
+    int surfel_first = cluster_list_buf[eevee::surfel::cluster_list_index(
+        surfels.capture_info_buf.irradiance_grid_size, grid_coord)];
     float search_radius = max(surfels.capture_info_buf.max_virtual_offset,
                               surfels.capture_info_buf.min_distance_to_surface);
     /* Scale it a bit to avoid missing surfaces. */

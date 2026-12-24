@@ -47,6 +47,12 @@
 #include "draw_debug.hh"
 #include "draw_view_data.hh"
 
+#ifdef __EMSCRIPTEN__
+namespace blender::gpu {
+void wgpu_canvas_read_scope(int delta); /* webgpu_context.cc */
+}
+#endif
+
 namespace blender::eevee {
 
 CLG_LogRef Instance::log = {"eevee"};
@@ -970,6 +976,20 @@ void Instance::light_bake_irradiance(
     FunctionRef<void(LightProbeGridCacheFrame *, float progress)> result_update)
 {
   BLI_assert(is_baking());
+
+#ifdef __EMSCRIPTEN__
+  /* Bounds, number of surfels and the result are read back synchronously. */
+  struct CanvasReadScope {
+    CanvasReadScope()
+    {
+      gpu::wgpu_canvas_read_scope(1);
+    }
+    ~CanvasReadScope()
+    {
+      gpu::wgpu_canvas_read_scope(-1);
+    }
+  } canvas_read_scope;
+#endif
 
   DRWContext draw_ctx(DRWContext::CUSTOM, depsgraph);
   this->draw_ctx = &draw_ctx;
