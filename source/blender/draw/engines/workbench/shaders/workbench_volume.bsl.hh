@@ -227,7 +227,7 @@ void volume_properties([[resource_table]] Resources &srt,
       float val = srt.sample_volume_texture(srt.density_tx, co).r * color_band.grid_scale;
       tval = texture(color_band.transfer_tx, val);
     }
-    tval *= srt.density_fac;
+    tval *= abs(srt.density_fac);
     tval.rgb = pow(tval.rgb, float3(2.2f));
     scattering = tval.rgb * 1500.0f;
     extinction = max(1e-4f, tval.a * 50.0f);
@@ -235,14 +235,19 @@ void volume_properties([[resource_table]] Resources &srt,
   else {
     [[resource_table]] ColorUniform &uniform = srt.color_uniform;
     float3 density = srt.sample_volume_texture(srt.density_tx, co).rgb;
+    /* WebGPU has no texture swizzle: negative = `density_tx` has one channel, use it as "rrr". */
+    if (srt.density_fac < 0.0f) {
+      density = density.rrr;
+    }
+    float density_fac = abs(srt.density_fac);
     float shadows = srt.sample_volume_texture(uniform.shadow_tx, co).r;
 
-    scattering = density * srt.density_fac;
+    scattering = density * density_fac;
     extinction = max(1e-4f, dot(scattering, float3(0.33333f)));
     scattering *= uniform.active_color;
 
     /* Scale shadows in log space and clamp them to avoid completely black shadows. */
-    scattering *= exp(clamp(log(shadows) * srt.density_fac * 0.1f, -2.5f, 0.0f)) * M_PI;
+    scattering *= exp(clamp(log(shadows) * density_fac * 0.1f, -2.5f, 0.0f)) * M_PI;
 
     if (srt.consts.is_legacy_smoke) [[static_branch]] {
       [[resource_table]] Smoke &smoke = srt.smoke;

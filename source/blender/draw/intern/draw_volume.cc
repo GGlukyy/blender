@@ -109,6 +109,15 @@ void DRW_volume_module_free(draw::VolumeModule *module)
 /** \name Public API for render engines.
  * \{ */
 
+/* WebGPU has no texture swizzle ("rrr1" of grids with one channel): the unused last row of the matrix tells the shader. */
+static float4x4 grid_xform_for_texture(float4x4 xform, const gpu::Texture *tex)
+{
+  if (tex && GPU_texture_component_len(GPU_texture_format(tex)) == 1) {
+    xform[0][3] = 1.0f;
+  }
+  return xform;
+}
+
 template<typename PassType>
 PassType *volume_world_grids_init(PassType &ps, ListBaseWrapper<GPUMaterialAttribute> &attrs)
 {
@@ -173,7 +182,7 @@ PassType *volume_object_grids_init(PassType &ps,
     /* TODO(@pragma37): bind_texture const support ? */
     sub->bind_texture(attr->input_name, const_cast<gpu::Texture *>(grid_tex));
 
-    volume_infos.grids_xform[grid_id++] = drw_grid ? float4x4(drw_grid->object_to_texture) :
+    volume_infos.grids_xform[grid_id++] = drw_grid ? grid_xform_for_texture(float4x4(drw_grid->object_to_texture), grid_tex) :
                                                      float4x4::identity();
   }
 
@@ -234,20 +243,24 @@ PassType *drw_volume_object_mesh_init(PassType &ps,
 
     int grid_id = 0;
     for (const GPUMaterialAttribute *attr : attrs) {
+      const gpu::Texture *grid_tex = nullptr;
       if (STREQ(attr->name, "density")) {
+        grid_tex = fds->tex_density;
         sub->bind_texture(attr->input_name,
                           fds->tex_density ? &fds->tex_density : &module.dummy_one);
       }
       else if (STREQ(attr->name, "color")) {
+        grid_tex = fds->tex_color;
         sub->bind_texture(attr->input_name, fds->tex_color ? &fds->tex_color : &module.dummy_one);
       }
       else if (STR_ELEM(attr->name, "flame", "temperature")) {
+        grid_tex = fds->tex_flame;
         sub->bind_texture(attr->input_name, fds->tex_flame ? &fds->tex_flame : &module.dummy_zero);
       }
       else {
         sub->bind_texture(attr->input_name, module.grid_default_texture(attr->default_value));
       }
-      volume_infos.grids_xform[grid_id++] = orco_mat;
+      volume_infos.grids_xform[grid_id++] = grid_xform_for_texture(orco_mat, grid_tex);
     }
 
     bool use_constant_color = ((fds->active_fields & FLUID_DOMAIN_ACTIVE_COLORS) == 0 &&

@@ -20,6 +20,13 @@
 
 namespace blender::workbench {
 
+/* See the use of `density_fac` in the shader. */
+static float density_fac_for_texture(const float density_fac, const gpu::Texture *density_tx)
+{
+  const bool one_channel = density_tx && GPU_texture_component_len(GPU_texture_format(density_tx)) == 1;
+  return one_channel ? -density_fac : density_fac;
+}
+
 void VolumePass::sync(SceneResources &resources)
 {
   active_ = false;
@@ -77,7 +84,7 @@ void VolumePass::object_sync_volume(Manager &manager,
   /* TODO: implement shadow texture, see manta_smoke_calc_transparency. */
   sub_ps.bind_texture("shadow_tx", dummy_shadow_tx_);
   sub_ps.push_constant("active_color", color);
-  sub_ps.push_constant("density_fac", density_fac);
+  sub_ps.push_constant("density_fac", density_fac_for_texture(density_fac, grid->texture));
   sub_ps.push_constant("volume_object_to_texture", float4x4(grid->object_to_texture));
   sub_ps.push_constant("volume_texture_to_object", float4x4(grid->texture_to_object));
 
@@ -184,7 +191,10 @@ void VolumePass::object_sync_modifier(Manager &manager,
     sub_ps.bind_texture("shadow_tx", settings.tex_shadow);
   }
 
-  sub_ps.push_constant("density_fac", 10.0f * settings.display_thickness);
+  sub_ps.push_constant(
+      "density_fac",
+      density_fac_for_texture(10.0f * settings.display_thickness,
+                              settings.tex_color ? settings.tex_color : settings.tex_density));
   sub_ps.bind_texture("depth_buffer", &resources.depth_tx);
   sub_ps.bind_texture("stencil_tx", &stencil_tx_);
 

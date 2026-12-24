@@ -105,6 +105,11 @@ static void compute_preview_gpu(Context &context, const Result &input_result, Im
     for (const int64_t y : sub_y_range) {
       for (const int64_t x : IndexRange(preview_size.x)) {
         const int64_t index = (y * preview_size.x + x) * 4;
+        if (input_result.type() == ResultType::Float) {
+          /* WebGPU has no texture swizzle, there the texture was read as "r001". */
+          preview_pixels[index + 1] = preview_pixels[index + 2] = preview_pixels[index];
+          preview_pixels[index + 3] = 1.0f;
+        }
         color_processor.apply_v4(preview_pixels + index);
         rgba_float_to_uchar(data_dst + index, preview_pixels + index);
       }

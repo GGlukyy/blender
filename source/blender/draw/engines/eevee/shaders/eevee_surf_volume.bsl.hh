@@ -150,6 +150,8 @@ struct SurfVolume {
     volume_pt.orco_default = lP_orco;
     for (int i = 0; i < 16 /* DRW_GRID_PER_VOLUME_MAX */; i++) [[unroll]] {
       volume_pt.grid_co[i] = transform_point(volume.drw_volume.grids_xform[i], lP);
+      /* See grid_sample(). */
+      volume_pt.grid_co[i].x += volume.drw_volume.grids_xform[i][0][3] * GRID_ONE_CHANNEL_OFFSET;
     }
 
     attrib_load(volume_pt);

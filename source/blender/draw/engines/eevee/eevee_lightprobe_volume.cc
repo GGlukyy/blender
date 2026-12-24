@@ -448,35 +448,24 @@ void VolumeProbeModule::set_view(View & /*view*/)
     draw::Texture visibility_b_tx = {"visibility_b_tx"};
     draw::Texture visibility_c_tx = {"visibility_c_tx"};
     draw::Texture visibility_d_tx = {"visibility_d_tx"};
-    if (visibility_available) {
-      visibility_a_tx.ensure_3d(gpu::TextureFormat::SFLOAT_16,
-                                grid_size,
-                                usage,
-                                const_cast<const float *>(cache->visibility.L0));
-      visibility_b_tx.ensure_3d(gpu::TextureFormat::SFLOAT_16,
-                                grid_size,
-                                usage,
-                                const_cast<const float *>(cache->visibility.L1_a));
-      visibility_c_tx.ensure_3d(gpu::TextureFormat::SFLOAT_16,
-                                grid_size,
-                                usage,
-                                const_cast<const float *>(cache->visibility.L1_b));
-      visibility_d_tx.ensure_3d(gpu::TextureFormat::SFLOAT_16,
-                                grid_size,
-                                usage,
-                                const_cast<const float *>(cache->visibility.L1_c));
-
-      GPU_texture_swizzle_set(visibility_a_tx, "111r");
-      GPU_texture_swizzle_set(visibility_b_tx, "111r");
-      GPU_texture_swizzle_set(visibility_c_tx, "111r");
-      GPU_texture_swizzle_set(visibility_d_tx, "111r");
-    }
-    else if (!is_baking) {
-      /* Missing visibility. Load default visibility L0 = 1, L1 = (0, 0, 0). */
-      GPU_texture_swizzle_set(irradiance_a_tx, "rgb1");
-      GPU_texture_swizzle_set(irradiance_b_tx, "rgb0");
-      GPU_texture_swizzle_set(irradiance_c_tx, "rgb0");
-      GPU_texture_swizzle_set(irradiance_d_tx, "rgb0");
+    /* The visibility is read from the alpha channel. WebGPU has no texture swizzle ("111r", or "rgb1" / "rgb0" for a missing one:
+     * L0 = 1, L1 = (0, 0, 0)): always make textures that have it there. */
+    const bool visibility_upload = visibility_available || !is_baking;
+    if (visibility_upload) {
+      Array<float4> texels(int64_t(grid_size.x) * grid_size.y * grid_size.z);
+      auto upload = [&](draw::Texture &tx, const float *visibility, const float missing) {
+        for (const int64_t i : texels.index_range()) {
+          texels[i] = float4(1.0f, 1.0f, 1.0f, visibility ? visibility[i] : missing);
+        }
+        tx.ensure_3d(gpu::TextureFormat::SFLOAT_16_16_16_16,
+                     grid_size,
+                     usage,
+                     reinterpret_cast<const float *>(texels.data()));
+      };
+      upload(visibility_a_tx, cache->visibility.L0, 1.0f);
+      upload(visibility_b_tx, cache->visibility.L1_a, 0.0f);
+      upload(visibility_c_tx, cache->visibility.L1_b, 0.0f);
+      upload(visibility_d_tx, cache->visibility.L1_c, 0.0f);
     }
 
     grid_upload_ps_.init();
@@ -503,7 +492,7 @@ void VolumeProbeModule::set_view(View & /*view*/)
     grid_upload_ps_.bind_texture("irradiance_atlas_tx", &irradiance_atlas_tx_);
     /* If visibility is invalid, either it is still baking and visibility is stored with
      * irradiance, or it is missing and we sample a completely uniform visibility. */
-    bool use_vis = visibility_available;
+    bool use_vis = visibility_upload;
     grid_upload_ps_.bind_texture("visibility_a_tx", use_vis ? &visibility_a_tx : &irradiance_a_tx);
     grid_upload_ps_.bind_texture("visibility_b_tx", use_vis ? &visibility_b_tx : &irradiance_b_tx);
     grid_upload_ps_.bind_texture("visibility_c_tx", use_vis ? &visibility_c_tx : &irradiance_c_tx);
