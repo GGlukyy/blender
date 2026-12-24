@@ -488,6 +488,13 @@ static bool async_request_end(AsyncRequest *rq, const bool success, const int st
   return success;
 }
 
+/* The shader and the context of a failed request still exist. */
+static bool async_request_alive(const AsyncRequest *rq)
+{
+  auto it = g_async_pending.find(rq->id);
+  return it != g_async_pending.end() && it->second.shader_uid == rq->uid;
+}
+
 bool WebGPUContext::render_pipeline_request(const uint64_t key, WebGPUShader *shader, const WGPURenderPipelineDescriptor &desc)
 {
   bool skip;
@@ -501,6 +508,9 @@ bool WebGPUContext::render_pipeline_request(const uint64_t key, WebGPUShader *sh
           rq->id.first->render_pipeline_get(rq->id.second) == nullptr)
       {
         rq->id.first->render_pipeline_put(rq->id.second, rq->uid, p);
+      }
+      else if (status == WGPUCreatePipelineAsyncStatus_ValidationError && async_request_alive(rq)) {
+        rq->id.first->render_pipelines_[rq->id.second] = {nullptr, rq->uid, true};
       }
       else if (p) {
         wgpuRenderPipelineRelease(p);
@@ -525,6 +535,9 @@ bool WebGPUContext::compute_pipeline_request(const uint64_t key, WebGPUShader *s
           rq->id.first->compute_pipeline_get(rq->id.second) == nullptr)
       {
         rq->id.first->compute_pipeline_put(rq->id.second, rq->uid, p);
+      }
+      else if (status == WGPUCreatePipelineAsyncStatus_ValidationError && async_request_alive(rq)) {
+        rq->id.first->compute_pipelines_[rq->id.second] = {nullptr, rq->uid, true};
       }
       else if (p) {
         wgpuComputePipelineRelease(p);
@@ -551,6 +564,34 @@ static void async_pending_drop(WebGPUContext *ctx, const uint64_t shader_uid)
   }
 }
 
+void WebGPUContext::drop_bad_pipelines()
+{
+#ifdef __EMSCRIPTEN__
+  static int s_seen = 0;
+  const int count = EM_ASM_INT({ return globalThis.__badPipes | 0; });
+  if (count == s_seen) {
+    return;
+  }
+  s_seen = count;
+  auto drop = [](auto &pipelines, auto release) {
+    for (auto &item : pipelines) {
+      if (item.second.pipeline && EM_ASM_INT({ return WebGPU.getJsObject($0).__bad ? 1 : 0; }, item.second.pipeline)) {
+        fprintf(stderr, "WGPU_PIPE_BAD pipeline rejected, its draws are skipped from now on\n");
+        fflush(stderr);
+        release(item.second.pipeline);
+        item.second.pipeline = nullptr;
+        item.second.failed = true;
+        g_async_skipped = true; /* The frames so far were incomplete: EEVEE starts again. */
+      }
+    }
+  };
+  for (WebGPUContext *ctx : g_all_contexts) {
+    drop(ctx->render_pipelines_, wgpuRenderPipelineRelease);
+    drop(ctx->compute_pipelines_, wgpuComputePipelineRelease);
+  }
+#endif
+}
+
 void WebGPUContext::free_shader_pipelines_all_contexts(const uint64_t shader_uid)
 {
   async_pending_drop(nullptr, shader_uid);
@@ -558,7 +599,9 @@ void WebGPUContext::free_shader_pipelines_all_contexts(const uint64_t shader_uid
   for (WebGPUContext *ctx : g_all_contexts) {
     for (auto it = ctx->render_pipelines_.begin(); it != ctx->render_pipelines_.end();) {
       if (it->second.shader_uid == shader_uid) {
-        wgpuRenderPipelineRelease(it->second.pipeline);
+        if (it->second.pipeline) {
+          wgpuRenderPipelineRelease(it->second.pipeline);
+        }
         it = ctx->render_pipelines_.erase(it);
       }
       else {
@@ -567,7 +610,9 @@ void WebGPUContext::free_shader_pipelines_all_contexts(const uint64_t shader_uid
     }
     for (auto it = ctx->compute_pipelines_.begin(); it != ctx->compute_pipelines_.end();) {
       if (it->second.shader_uid == shader_uid) {
-        wgpuComputePipelineRelease(it->second.pipeline);
+        if (it->second.pipeline) {
+          wgpuComputePipelineRelease(it->second.pipeline);
+        }
         it = ctx->compute_pipelines_.erase(it);
       }
       else {
@@ -1735,6 +1780,22 @@ WGPUBuffer WebGPUContext::null_attr_buffer()
   return null_attr_buffer_;
 }
 
+void WebGPUContext::copy_buffer(
+    WGPUBuffer src, const uint64_t src_offset, WGPUBuffer dst, const uint64_t dst_offset, uint64_t size)
+{
+  /* Offsets and size are multiples of 4 (vertex strides are), the buffers are padded to 4. */
+  size = std::min({(size + 3) & ~uint64_t(3),
+                   (wgpuBufferGetSize(src) - std::min(src_offset, wgpuBufferGetSize(src))) & ~uint64_t(3),
+                   (wgpuBufferGetSize(dst) - std::min(dst_offset, wgpuBufferGetSize(dst))) & ~uint64_t(3)});
+  if (size == 0 || src == dst || (src_offset & 3) || (dst_offset & 3)) {
+    return;
+  }
+  render_pass_end();
+  if (WGPUCommandEncoder enc = ensure_encoder()) {
+    wgpuCommandEncoderCopyBufferToBuffer(enc, src, src_offset, dst, dst_offset, size);
+  }
+}
+
 WGPUBuffer WebGPUContext::snapshot_buffer(WGPUBuffer src, uint64_t size)
 {
   /* Copy for the READ-ONLY side of a writable buffer alias (WebGPU forbids the
@@ -1802,9 +1863,12 @@ WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
   const uint32_t mips = wgpuTextureGetMipLevelCount(base);
   const WGPUTextureFormat fmt = wgpuTextureGetFormat(base);
 
-  uint64_t key = (uint64_t(fmt) << 48) ^ (uint64_t(w) << 28) ^ (uint64_t(h) << 8) ^
-                 (uint64_t(layers) << 4) ^ uint64_t(mips);
-  key ^= this->snapshot_ordinal(base, key) << 60;
+  uint64_t key = 1469598103934665603ull;
+  auto mix = [&key](const uint64_t v) { key = (key ^ v) * 0x9E3779B97F4A7C15ull; key ^= key >> 32; };
+  for (const uint64_t v : {uint64_t(fmt), uint64_t(w), uint64_t(h), uint64_t(layers), uint64_t(mips), uint64_t(wgpuTextureGetDimension(base))}) {
+    mix(v);
+  }
+  mix(this->snapshot_ordinal(base, key));
   WGPUTexture scratch = nullptr;
   SnapshotTex &snap = snapshot_textures_[key];
   if (snap.last_frame != snap_frame_) {
@@ -1849,20 +1913,82 @@ WGPUTextureView WebGPUContext::snapshot_for_sampling(WebGPUTexture *t)
     src.aspect = WGPUTextureAspect_All;
     WGPUTexelCopyTextureInfo dst = src;
     dst.texture = scratch;
-    WGPUExtent3D ext = {std::max(w >> m, 1u), std::max(h >> m, 1u), layers};
+    WGPUExtent3D ext = {std::max(w >> m, 1u),
+                        std::max(h >> m, 1u),
+                        wgpuTextureGetDimension(base) == WGPUTextureDimension_3D ? std::max(layers >> m, 1u) : layers};
     wgpuCommandEncoderCopyTextureToTexture(enc, &src, &dst, &ext);
   }
   flush_encoder();
 
   /* View of the scratch mirroring the original texture object's view window. */
-  WGPUTextureView view = t->make_view_of(scratch);
-  if (view) {
-    if (snap.views.size() > 4096) {
-      snap.views.clear(); /* Bound: a hot snapshot lives forever (worst case a stale group stays until LRU). */
+  const uint64_t window = t->view_window_key();
+  WGPUTextureView view = nullptr;
+  for (const auto &v : snap.views) {
+    if (v.first == window) {
+      view = v.second;
     }
-    snap.views.push_back(view);
   }
+  if (view == nullptr) {
+    view = t->make_view_of(scratch);
+    if (view == nullptr) {
+      return nullptr;
+    }
+    snap.views.emplace_back(window, view);
+  }
+  wgpuTextureViewAddRef(view); /* For the caller, the snapshot keeps its own. */
   return view;
+}
+
+WGPUBuffer WebGPUContext::rw_image_buffer(WebGPUTexture *t, const std::vector<WgslResourceBinding> &bindings, const uint32_t image_binding)
+{
+  WGPUTexture tex = t->wgpu_texture();
+  if (tex == nullptr || device_ == nullptr) {
+    return nullptr;
+  }
+  WGPUTextureFormat declared = WGPUTextureFormat_Undefined;
+  for (const WgslResourceBinding &b : bindings) {
+    if (b.kind == WgslResourceBinding::STORAGE_TEXTURE && b.binding == image_binding) {
+      declared = b.storage_format;
+    }
+  }
+  /* An image of another format is replaced by an empty one of 1 x 1 pixel (#build_bind_group). */
+  const bool copy = t->wgpu_format() == declared;
+  const int mip = t->view_mip();
+  const bool is_3d = wgpuTextureGetDimension(tex) == WGPUTextureDimension_3D;
+  const WGPUExtent3D ext = {std::max(wgpuTextureGetWidth(tex) >> mip, 1u),
+                            std::max(wgpuTextureGetHeight(tex) >> mip, 1u),
+                            is_3d ? std::max(wgpuTextureGetDepthOrArrayLayers(tex) >> mip, 1u) : uint32_t(std::max(t->layer_count(), 1))};
+  const uint32_t bytes_per_row = align256(ext.width * webgpu_format_bytes_per_pixel(declared));
+  const uint64_t size = copy ? uint64_t(bytes_per_row) * ext.height * ext.depthOrArrayLayers : 256;
+  const uint64_t key = size << 4 | this->snapshot_ordinal(copy ? tex : nullptr, size);
+  RwImageBuffer &rw = rw_image_buffers_[key];
+  if (rw.buffer == nullptr) {
+    WGPUBufferDescriptor bd = {};
+    bd.label = {"rw_image", WGPU_STRLEN};
+    bd.size = size;
+    bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+    rw.buffer = wgpuDeviceCreateBuffer(device_, &bd);
+  }
+  rw.last_frame = snap_frame_;
+  if (!copy || rw.buffer == nullptr) {
+    return rw.buffer;
+  }
+  render_pass_end();
+  WGPUCommandEncoder enc = ensure_encoder();
+  if (enc == nullptr) {
+    return nullptr;
+  }
+  WGPUTexelCopyTextureInfo src = {};
+  src.texture = tex;
+  src.mipLevel = uint32_t(mip);
+  src.origin = {0, 0, is_3d ? 0u : uint32_t(t->view_layer())};
+  src.aspect = WGPUTextureAspect_All;
+  WGPUTexelCopyBufferInfo dst = {};
+  dst.buffer = rw.buffer;
+  dst.layout.bytesPerRow = bytes_per_row;
+  dst.layout.rowsPerImage = ext.height;
+  wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &ext);
+  return rw.buffer;
 }
 
 void WebGPUContext::snapshot_gc()
@@ -1873,6 +1999,18 @@ void WebGPUContext::snapshot_gc()
    * ?env=WGPU_SNAP_KEEP=1 = old behaviour (keep forever), for A/B. */
   static const bool keep = getenv("WGPU_SNAP_KEEP") != nullptr;
   const uint64_t frame = snap_frame_++;
+  for (auto it = rw_image_buffers_.begin(); it != rw_image_buffers_.end();) {
+    if (it->second.last_frame + 10 < frame) {
+      clear_bind_group_cache(); /* The groups keep it alive. */
+      if (it->second.buffer) {
+        wgpu_buffer_free(it->second.buffer);
+      }
+      it = rw_image_buffers_.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
   if (keep || snapshot_textures_.empty() || device_ == nullptr) {
     return;
   }
@@ -1907,7 +2045,14 @@ void WebGPUContext::snapshot_gc()
     }
     /* B3: WebKit keeps a destroyed texture's memory while a cached bind group references its view. */
     if (!e.views.empty()) {
-      bind_groups_drop_views(e.views.data(), int(e.views.size()), true);
+      std::vector<WGPUTextureView> views;
+      for (const auto &v : e.views) {
+        views.push_back(v.second);
+      }
+      bind_groups_drop_views(views.data(), int(views.size()), true);
+      for (WGPUTextureView v : views) {
+        wgpuTextureViewRelease(v);
+      }
     }
     wgpuTextureDestroy(e.tex);
     wgpuTextureRelease(e.tex);
@@ -2541,6 +2686,48 @@ WebGPUTexture *WebGPUContext::bound_storage_image(WebGPUShader *shader, const ch
   return (slot >= 0 && slot < WEBGPU_MAX_IMAGE) ? bound_image_[slot] : nullptr;
 }
 
+WGPUSampler WebGPUContext::sampler_for_binding(const WgslResourceBinding &b)
+{
+  if (b.slot < 0) {
+    return default_sampler();
+  }
+  const WebGPUTexture *paired = bound_tex_[b.slot];
+  if (paired && paired->is_depth_format()) {
+    return nearest_sampler();
+  }
+  /* Honor the GPUSamplerState captured at bind time for the paired
+   * texture slot (Closest interpolation, no-mip clamping, extend
+   * modes). One hardcoded linear+mip sampler made byte image textures
+   * sample low mips during magnification (tex_srgb_file purple mush /
+   * mr_elephant muddy-dark albedo). */
+  return sampler_for_state(bound_tex_state_get(b.slot));
+}
+
+WebGPUSamplerVariant *WebGPUContext::sampler_variant(WebGPUShader *shader)
+{
+  shader->ensure_translated();
+  if (!shader->needs_sampler_variant()) {
+    return nullptr;
+  }
+  return shader->sampler_variant([&](const WgslResourceBinding &b) {
+    return uint64_t(uintptr_t(sampler_for_binding(b))) << 8 | uint64_t(b.sampler_type);
+  });
+}
+
+uint32_t WebGPUContext::bound_depth_textures(const std::vector<WgslResourceBinding> &bindings) const
+{
+  uint32_t mask = 0, bit = 1;
+  for (const WgslResourceBinding &b : bindings) {
+    if (b.kind == WgslResourceBinding::TEXTURE) {
+      if (b.slot >= 0 && bound_tex_[b.slot] && bound_tex_[b.slot]->is_depth_format()) {
+        mask |= bit;
+      }
+      bit <<= 1;
+    }
+  }
+  return mask;
+}
+
 WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
                                               const std::vector<WgslResourceBinding> &bindings,
                                               WGPURenderPipeline render_pipe,
@@ -2556,8 +2743,8 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
   std::vector<WGPUBindGroupEntry> &entries = bg_entries_; /* Member: no allocation per draw. */
   entries.clear();
   group_snapshots_.clear();
-  /* snapshot_for_sampling() returns a NEW view every call (D6: leaked ~30 views/s in EEVEE, the JS wrapper stayed alive forever):
-   * the bind group (and the cache, via AddRef below) keep their own reference, so drop ours on every exit path. */
+  /* snapshot_for_sampling() returns a reference: the bind group (and the cache, via AddRef below) keep their own, so drop
+   * ours on every exit path. */
   struct OwnedViews {
     std::vector<WGPUTextureView> v;
     ~OwnedViews()
@@ -2618,6 +2805,11 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
           e.size = (ok && b.texel_bytes == 0) ? bound_texbuf_size_[tslot] : WGPU_WHOLE_SIZE;
           break;
         }
+        if (b.rw_image) {
+          e.buffer = (b.slot >= 0 && bound_image_[b.slot]) ? rw_image_buffer(bound_image_[b.slot], bindings, b.binding - 400) : nullptr;
+          e.size = e.buffer ? wgpuBufferGetSize(e.buffer) : 0;
+          break;
+        }
         e.buffer = (b.slot >= 0) ? bound_ssbo_[b.slot] : nullptr;
         e.size = WGPU_WHOLE_SIZE;
         break;
@@ -2645,19 +2837,7 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
          * (deterministic Tint sampler mapping, see glsl_to_wgsl). Depth textures
          * bind as unfilterable-float, which WebGPU forbids pairing with a
          * filtering sampler — use the nearest sampler for those. */
-        e.sampler = default_sampler();
-        if (b.slot >= 0) {
-          /* Honor the GPUSamplerState captured at bind time for the paired
-           * texture slot (Closest interpolation, no-mip clamping, extend
-           * modes). One hardcoded linear+mip sampler made byte image textures
-           * sample low mips during magnification (tex_srgb_file purple mush /
-           * mr_elephant muddy-dark albedo). */
-          e.sampler = sampler_for_state(bound_tex_state_get(b.slot));
-          WebGPUTexture *paired = bound_tex_[b.slot];
-          if (paired && paired->is_depth_format()) {
-            e.sampler = nearest_sampler();
-          }
-        }
+        e.sampler = sampler_for_binding(b);
         break;
       }
     }
@@ -3434,7 +3614,7 @@ bool WebGPUContext::read_color_sync(WGPUTexture tex,
    * the asynchronous film capture below. Kill switch: WGPU_CANVAS_READ_OFF. */
   static const bool canvas_read_all = getenv("WGPU_CANVAS_READ_OFF") == nullptr;
   if ((g_canvas_read_scope > 0 || canvas_read_all) && channels >= 1 && channels <= 4 &&
-      (dst_format == GPU_DATA_FLOAT || dst_format == GPU_DATA_UBYTE))
+      ELEM(dst_format, GPU_DATA_FLOAT, GPU_DATA_HALF_FLOAT, GPU_DATA_UBYTE))
   {
     submit();
     std::vector<float> rgba(size_t(w) * size_t(h) * 4);
@@ -3445,6 +3625,14 @@ bool WebGPUContext::read_color_sync(WGPUTexture tex,
         for (size_t i = 0; i < n; i++) {
           for (int c = 0; c < channels; c++) {
             out[i * channels + c] = rgba[i * 4 + c];
+          }
+        }
+      }
+      else if (dst_format == GPU_DATA_HALF_FLOAT) {
+        uint16_t *out = static_cast<uint16_t *>(r_data);
+        for (size_t i = 0; i < n; i++) {
+          for (int c = 0; c < channels; c++) {
+            out[i * channels + c] = math::float_to_half(rgba[i * 4 + c]);
           }
         }
       }
@@ -3495,7 +3683,7 @@ bool WebGPUContext::read_color_sync(WGPUTexture tex,
                                   getenv("WGPU_CAP_STENCIL") != nullptr;
   if (channels < 4 || g_capture_debug_world || wgpu_env_cap_gbuf() || ssbo_cap_on) {
     if (r_data) { std::memset(r_data, 0, size_t(w) * size_t(h) * size_t(std::max(channels, 1)) *
-                              (dst_format == GPU_DATA_FLOAT ? 4u : 1u)); }
+                              webgpu_data_format_bytes(dst_format)); }
     return false;
   }
   switch (fmt) {
@@ -3566,7 +3754,7 @@ bool WebGPUContext::read_color_sync(WGPUTexture tex,
   if (r_data) {
     std::memset(r_data, 0,
                 size_t(w) * size_t(h) * size_t(std::clamp(channels, 1, 4)) *
-                    (dst_format == GPU_DATA_FLOAT ? 4u : 1u));
+                    webgpu_data_format_bytes(dst_format));
   }
   return false;
 }

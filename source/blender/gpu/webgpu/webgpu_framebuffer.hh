@@ -87,6 +87,7 @@ class WebGPUFrameBuffer : public FrameBuffer {
    * semantics — see impl comment). */
   void execute_pending_clears();
   void attachment_set_loadstore_op(GPUAttachmentType type, GPULoadStore ls) override;
+  void explicit_loadstore_end() override;
   void read(GPUFrameBufferBits planes,
             eGPUDataFormat format,
             const int area[4],

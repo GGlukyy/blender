@@ -17,10 +17,13 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <webgpu/webgpu.h>
+
+#include "BLI_function_ref.hh"
 
 #include "gpu_shader_private.hh"
 
@@ -50,6 +53,8 @@ struct WgslResourceBinding {
    * res_name is then the sampler's name and texel_bytes the expected element size (0 = any float vector, the bound size tells the shader). */
   bool texel_buffer = false;
   uint8_t texel_bytes = 0;
+  /* SSBO with the content of a storage image that the shader reads and writes (WebGPUContext::rw_image_buffer). */
+  bool rw_image = false;
   /* Stages whose WGSL module declares this binding (1 = vertex, 2 = fragment). Bind group layout
    * visibility follows it so maxStorageBuffersPerShaderStage counts only buffers a stage reads. */
   uint8_t stage_mask = 0;
@@ -65,6 +70,22 @@ struct WgslResourceBinding {
 struct WgslVertexInput {
   uint32_t location;
   WGPUVertexFormat format;
+};
+
+/* WebGPU allows this many samplers per shader stage (core limit, Safari and Chrome have no more). */
+#define WEBGPU_MAX_STAGE_SAMPLERS 16
+
+/* A shader with more samplers than a stage may have (material with 8-16 image textures): textures that are sampled the same
+ * way share one sampler. Which ones do depends on the textures bound by the draw, so there is one variant per grouping. */
+struct WebGPUSamplerVariant {
+  uint64_t hash = 0;
+  /* Binding of a sampler -> binding of the sampler that stands for its group. */
+  std::vector<std::pair<uint32_t, uint32_t>> remap;
+  /* Render bindings without the samplers that were merged. */
+  std::vector<WgslResourceBinding> bindings;
+  WGPUShaderModule vertex_module = nullptr;
+  WGPUShaderModule vertex_module_depth_bias = nullptr;
+  WGPUShaderModule fragment_module = nullptr;
 };
 
 /* Debug (`BLENDER_WEB_DEPTH_JITTER`): add WebKit-like rounding noise to the depth of the shading pass, 1 = still test for
@@ -106,6 +127,8 @@ class WebGPUShader : public Shader {
   /* Bindings parsed from the generated WGSL (union of vert+frag for graphics). */
   std::vector<WgslResourceBinding> render_bindings_;
   std::vector<WgslResourceBinding> compute_bindings_;
+  int render_samplers_num_ = 0;
+  std::vector<std::unique_ptr<WebGPUSamplerVariant>> sampler_variants_;
   /* Bit i set = fragment entry point writes @location(i). */
   uint32_t frag_output_mask_ = 0;
   /* Vertex input locations the vertex entry point consumes. */
@@ -169,10 +192,17 @@ class WebGPUShader : public Shader {
    * PROXY_TO_PTHREAD the shader finalizes on a thread without the device context,
    * so we defer module creation to draw/dispatch time (on the render worker where
    * the device is valid). Non-const for that reason. */
-  WGPUShaderModule vertex_module();
+  WGPUShaderModule vertex_module(WebGPUSamplerVariant *variant = nullptr);
   /* Same shader, vertices slightly closer (#GPU_DEPTH_EQUAL_REVERSE_Z_BIAS). */
-  WGPUShaderModule vertex_module_depth_bias();
-  WGPUShaderModule fragment_module();
+  WGPUShaderModule vertex_module_depth_bias(WebGPUSamplerVariant *variant = nullptr);
+  WGPUShaderModule fragment_module(WebGPUSamplerVariant *variant = nullptr);
+  /* More samplers than #WEBGPU_MAX_STAGE_SAMPLERS: every draw has to use a #sampler_variant. */
+  bool needs_sampler_variant() const
+  {
+    return render_samplers_num_ > WEBGPU_MAX_STAGE_SAMPLERS;
+  }
+  /* `group_of(binding)` = any id, the same for samplers that can be merged. */
+  WebGPUSamplerVariant *sampler_variant(FunctionRef<uint64_t(const WgslResourceBinding &)> group_of);
   WGPUShaderModule compute_module();
   bool is_valid() const { return valid_; }
 

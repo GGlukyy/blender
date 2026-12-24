@@ -55,6 +55,15 @@ void WebGPUFrameBuffer::bind(bool enabled_srgb)
     }
     ctx->active_fb = this;
   }
+  /* A bind attaches everything again (sub-pass inputs of the last use), like Vulkan. */
+  for (bool &detached : subpass_detached_) {
+    if (detached) {
+      detached = false;
+      if (ctx) {
+        WebGPUContext::get()->render_pass_end();
+      }
+    }
+  }
   enabled_srgb_ = enabled_srgb;
   /* Derive size from the first present attachment. */
   for (int i = 0; i < GPU_FB_MAX_ATTACHMENT; i++) {
@@ -134,15 +143,15 @@ void WebGPUFrameBuffer::clear(GPUFrameBufferBits buffers,
 {
   if (buffers & GPU_COLOR_BIT) {
     for (int i = 0; i < GPU_FB_MAX_COLOR_ATTACHMENT; i++) {
-      color_clear_pending_[i] = true;
+      color_clear_pending_[i] = color_tex(i) != nullptr;
       clear_color_[i] = clear_color;
     }
   }
-  if (buffers & GPU_DEPTH_BIT) {
+  if ((buffers & GPU_DEPTH_BIT) && depth_tex()) {
     depth_clear_pending_ = true;
     clear_depth_ = clear_depth;
   }
-  if (buffers & GPU_STENCIL_BIT) {
+  if ((buffers & GPU_STENCIL_BIT) && depth_tex()) {
     /* H46: Workbench shadows clear ONLY the stencil of the copied depth-stencil (GPU_framebuffer_clear_stencil). */
     stencil_clear_pending_ = true;
     clear_stencil_ = clear_stencil;
@@ -153,7 +162,7 @@ void WebGPUFrameBuffer::clear(GPUFrameBufferBits buffers,
 void WebGPUFrameBuffer::clear_multi(Span<double4> clear_cols)
 {
   for (int i = 0; i < GPU_FB_MAX_COLOR_ATTACHMENT && i < clear_cols.size(); i++) {
-    color_clear_pending_[i] = true;
+    color_clear_pending_[i] = color_tex(i) != nullptr;
     clear_color_[i] = clear_cols[i];
   }
   execute_pending_clears();
@@ -163,14 +172,19 @@ void WebGPUFrameBuffer::clear_attachment(GPUAttachmentType type, const double4 c
 {
   if (type >= GPU_FB_COLOR_ATTACHMENT0) {
     const int slot = type - GPU_FB_COLOR_ATTACHMENT0;
-    if (slot < GPU_FB_MAX_COLOR_ATTACHMENT) {
+    if (slot < GPU_FB_MAX_COLOR_ATTACHMENT && color_tex(slot)) {
       color_clear_pending_[slot] = true;
       clear_color_[slot] = clear_value;
     }
   }
-  else {
+  else if (depth_tex()) {
     depth_clear_pending_ = true;
     clear_depth_ = float(clear_value.x);
+    if (!stencil_clear_pending_) {
+      /* The load operation of a depth + stencil attachment is for both. */
+      stencil_clear_pending_ = true;
+      clear_stencil_ = 0;
+    }
   }
 }
 
@@ -185,6 +199,13 @@ void WebGPUFrameBuffer::attachment_set_loadstore_op(GPUAttachmentType type, GPUL
   clear_attachment(type,
                    double4(ls.clear_value[0], ls.clear_value[1], ls.clear_value[2],
                            ls.clear_value[3]));
+}
+
+void WebGPUFrameBuffer::explicit_loadstore_end()
+{
+  /* Now, like GL: a clear that waits for the next pass is lost when an open pass of this frame-buffer goes on, and hits the
+   * wrong content when nothing is drawn before the attachments are used again. */
+  execute_pending_clears();
 }
 
 void WebGPUFrameBuffer::subpass_transition_impl(
@@ -314,10 +335,9 @@ WGPURenderPassEncoder WebGPUFrameBuffer::begin_render_pass(WGPUCommandEncoder en
           case WGPUTextureFormat_Depth24PlusStencil8:
           case WGPUTextureFormat_Depth32FloatStencil8:
             /* Stencil aspect present: WebGPU requires its ops to be set too. */
-            depth_att.stencilLoadOp = (depth_clear_pending_ || stencil_clear_pending_) ? WGPULoadOp_Clear :
-                                                                                         WGPULoadOp_Load;
+            depth_att.stencilLoadOp = stencil_clear_pending_ ? WGPULoadOp_Clear : WGPULoadOp_Load;
             depth_att.stencilStoreOp = WGPUStoreOp_Store;
-            depth_att.stencilClearValue = stencil_clear_pending_ ? clear_stencil_ : 0;
+            depth_att.stencilClearValue = clear_stencil_;
             break;
           default:
             break;
@@ -489,8 +509,7 @@ void WebGPUFrameBuffer::read(GPUFrameBufferBits planes,
   WebGPUTexture *wt = static_cast<WebGPUTexture *>(t);
   if (t == nullptr || wt->wgpu_texture() == nullptr) {
     /* Never leave the caller's buffer uninitialized. */
-    std::memset(r_data, 0, px * (format == GPU_DATA_FLOAT || format == GPU_DATA_UINT ||
-                                 format == GPU_DATA_INT ? 4 : 1));
+    std::memset(r_data, 0, px * webgpu_data_format_bytes(format));
     return;
   }
   /* Flush any pending clear by opening+closing a render pass on this framebuffer
@@ -498,10 +517,13 @@ void WebGPUFrameBuffer::read(GPUFrameBufferBits planes,
    * read_color_sync then submits and copies the final texture content. */
   ctx->render_pass_ensure(*this);
   ctx->render_pass_end();
+  const GPUAttachment &att = attachments_[GPU_FB_COLOR_ATTACHMENT0 + slot];
   ctx->read_color_sync(wt->wgpu_texture(),
                        color_format(slot),
                        area[0], area[1], area[2], area[3],
-                       format, channel_len, r_data);
+                       format, channel_len, r_data,
+                       wt->view_layer() + std::max(att.layer, 0),
+                       wt->view_mip() + std::max(att.mip, 0));
 }
 
 void WebGPUFrameBuffer::blit_to(GPUFrameBufferBits planes,

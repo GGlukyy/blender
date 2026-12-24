@@ -144,6 +144,12 @@ class WebGPUTexture;
 #define WEBGPU_MAX_TEX 32
 #define WEBGPU_MAX_IMAGE 16
 
+/** Of one channel. */
+inline size_t webgpu_data_format_bytes(const eGPUDataFormat format)
+{
+  return format == GPU_DATA_UBYTE ? 1 : format == GPU_DATA_HALF_FLOAT ? 2 : 4;
+}
+
 class WebGPUContext : public Context {
  private:
   WGPUDevice device_ = nullptr;
@@ -174,6 +180,8 @@ class WebGPUContext : public Context {
   template<typename T> struct CachedPipeline {
     T pipeline = nullptr;
     uint64_t shader_uid = 0;
+    /* The browser rejected it: never use it, one invalid command drops the whole command buffer (black view). */
+    bool failed = false;
   };
   std::unordered_map<uint64_t, CachedPipeline<WGPURenderPipeline>> render_pipelines_;
   std::unordered_map<uint64_t, CachedPipeline<WGPUComputePipeline>> compute_pipelines_;
@@ -210,12 +218,12 @@ class WebGPUContext : public Context {
     wgpuBindGroupRelease(c.bg);
   }
   /* RAM (4. 12.): snapshot copies are as big as their source (EEVEE probe atlas 2048² × 5 mips = 43 MB, irradiance
-   * atlas 16 MB) and were kept forever although most are only needed for one frame (probe update). `views` = every
-   * view handed out (only for dropping cached bind groups, no reference held). See snapshot_gc(). */
+   * atlas 16 MB) and were kept forever although most are only needed for one frame (probe update). `views` = one
+   * view per window (WebGPUTexture::view_window_key), so that the cached bind groups are hit. See snapshot_gc(). */
   struct SnapshotTex {
     WGPUTexture tex = nullptr;
     uint64_t last_frame = 0, prev_frame = 0;
-    std::vector<WGPUTextureView> views;
+    std::vector<std::pair<uint64_t, WGPUTextureView>> views;
   };
   std::unordered_map<uint64_t, SnapshotTex> snapshot_textures_;
   uint64_t snap_frame_ = 1;
@@ -225,6 +233,13 @@ class WebGPUContext : public Context {
   std::vector<std::pair<const void *, uint64_t>> group_snapshots_;
   uint64_t snapshot_ordinal(const void *source, uint64_t key);
   std::unordered_map<uint64_t, WGPUBuffer> snapshot_buffers_;
+  struct RwImageBuffer {
+    WGPUBuffer buffer = nullptr;
+    uint64_t last_frame = 0;
+  };
+  std::unordered_map<uint64_t, RwImageBuffer> rw_image_buffers_;
+  /** Storage buffer with the content that the image has now, see wgsl_emulate_read_write_images. */
+  WGPUBuffer rw_image_buffer(WebGPUTexture *t, const std::vector<WgslResourceBinding> &bindings, uint32_t image_binding);
 
   /* Debug capture: the WGPU handle (AddRef'd at draw time so it survives the
    * pooled texture being freed/reused) of the first content color texture; copied
@@ -261,6 +276,7 @@ class WebGPUContext : public Context {
   {
     g_wgpu_frame_depth++;
     wgpu_hb_phase(WGPU_PH_DRAW);
+    drop_bad_pipelines();
   }
   void end_frame() override
   {
@@ -333,6 +349,8 @@ class WebGPUContext : public Context {
       }
     }
   }
+  /** Copy on the GPU, in order with the draws and dispatches recorded so far. */
+  void copy_buffer(WGPUBuffer src, uint64_t src_offset, WGPUBuffer dst, uint64_t dst_offset, uint64_t size);
   /* Finish + submit the current command encoder (one command buffer per pass:
    * WebGPU drops the entire buffer when any one command is invalid). */
   void flush_encoder();
@@ -601,6 +619,12 @@ class WebGPUContext : public Context {
     bind_group_cache_.clear();
   }
   static void clear_bind_group_cache_all_contexts();
+  /** Null when the shader is fine as it is. */
+  WebGPUSamplerVariant *sampler_variant(WebGPUShader *shader);
+  /** The sampler for a SAMPLER binding of a shader and the textures bound now. */
+  WGPUSampler sampler_for_binding(const WgslResourceBinding &b);
+  /** One bit per TEXTURE binding with a depth texture. */
+  uint32_t bound_depth_textures(const std::vector<WgslResourceBinding> &bindings) const;
   WebGPUTexture *bound_texture_for_binding(ShaderInterface *iface,
                                            const std::vector<WgslResourceBinding> &bindings,
                                            uint32_t binding);
@@ -782,6 +806,19 @@ class WebGPUContext : public Context {
   {
     compute_pipelines_[key] = {p, shader_uid};
   }
+  /** True: the browser rejected this pipeline, skip the draw. */
+  bool render_pipeline_failed(uint64_t key) const
+  {
+    auto it = render_pipelines_.find(key);
+    return it != render_pipelines_.end() && it->second.failed;
+  }
+  bool compute_pipeline_failed(uint64_t key) const
+  {
+    auto it = compute_pipelines_.find(key);
+    return it != compute_pipelines_.end() && it->second.failed;
+  }
+  /* The browser reports an invalid pipeline later (demo/src/main.js marks it `__bad`). */
+  static void drop_bad_pipelines();
   /* A deleted shader: nothing can ask for its pipelines again (recorded commands keep their own reference). */
   static void free_shader_pipelines_all_contexts(uint64_t shader_uid);
 };

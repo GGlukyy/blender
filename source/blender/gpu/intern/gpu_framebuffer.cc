@@ -261,6 +261,7 @@ void GPU_framebuffer_bind_loadstore(gpu::FrameBuffer *fb,
 
   /* Update load store */
   fb->load_store_config_array(load_store_actions, actions_len);
+  fb->explicit_loadstore_end();
 }
 
 void GPU_framebuffer_subpass_transition_array(gpu::FrameBuffer *fb,

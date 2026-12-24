@@ -114,6 +114,8 @@ class FrameBuffer {
   virtual void clear_attachment(GPUAttachmentType type, const double4 clear_value) = 0;
 
   virtual void attachment_set_loadstore_op(GPUAttachmentType type, GPULoadStore ls) = 0;
+  /** After the last #attachment_set_loadstore_op of a bind. */
+  virtual void explicit_loadstore_end() {}
 
   virtual void read(GPUFrameBufferBits planes,
                     eGPUDataFormat format,

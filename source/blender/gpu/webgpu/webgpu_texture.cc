@@ -97,6 +97,40 @@ WGPUTextureFormat webgpu_texture_format(TextureFormat format)
       return WGPUTextureFormat_Depth32Float;
     case TextureFormat::SFLOAT_32_DEPTH_UINT_8:
       return WGPUTextureFormat_Depth32FloatStencil8;
+    case TextureFormat::SRGBA_8_8_8:
+      return WGPUTextureFormat_RGBA8UnormSrgb;
+    case TextureFormat::UNORM_16: /* No 16 bit normalized formats without an extension. */
+      return WGPUTextureFormat_R16Float;
+    case TextureFormat::UNORM_16_16_16_16:
+      return WGPUTextureFormat_RGBA16Float;
+    case TextureFormat::SNORM_8:
+      return WGPUTextureFormat_R8Snorm;
+    case TextureFormat::SNORM_8_8:
+      return WGPUTextureFormat_RG8Snorm;
+    case TextureFormat::SNORM_8_8_8_8:
+      return WGPUTextureFormat_RGBA8Snorm;
+    case TextureFormat::SINT_8:
+      return WGPUTextureFormat_R8Sint;
+    case TextureFormat::SINT_8_8:
+      return WGPUTextureFormat_RG8Sint;
+    case TextureFormat::SINT_8_8_8_8:
+      return WGPUTextureFormat_RGBA8Sint;
+    case TextureFormat::SINT_16:
+      return WGPUTextureFormat_R16Sint;
+    case TextureFormat::SINT_16_16:
+      return WGPUTextureFormat_RG16Sint;
+    case TextureFormat::SINT_16_16_16_16:
+      return WGPUTextureFormat_RGBA16Sint;
+    case TextureFormat::SINT_32_32:
+      return WGPUTextureFormat_RG32Sint;
+    case TextureFormat::SINT_32_32_32_32:
+      return WGPUTextureFormat_RGBA32Sint;
+    case TextureFormat::UINT_8_8:
+      return WGPUTextureFormat_RG8Uint;
+    case TextureFormat::UINT_8_8_8_8:
+      return WGPUTextureFormat_RGBA8Uint;
+    case TextureFormat::UINT_16_16:
+      return WGPUTextureFormat_RG16Uint;
     default:
       return WGPUTextureFormat_RGBA8Unorm;
   }
@@ -212,31 +246,60 @@ uint32_t webgpu_format_bytes_per_pixel(WGPUTextureFormat f)
 {
   switch (f) {
     case WGPUTextureFormat_R8Unorm:
+    case WGPUTextureFormat_R8Snorm:
     case WGPUTextureFormat_R8Uint:
+    case WGPUTextureFormat_R8Sint:
       return 1;
     case WGPUTextureFormat_RG8Unorm:
+    case WGPUTextureFormat_RG8Snorm:
+    case WGPUTextureFormat_RG8Uint:
+    case WGPUTextureFormat_RG8Sint:
     case WGPUTextureFormat_R16Float:
     case WGPUTextureFormat_R16Uint:
+    case WGPUTextureFormat_R16Sint:
     case WGPUTextureFormat_Depth16Unorm:
       return 2;
-    case WGPUTextureFormat_RGBA8Unorm:
-    case WGPUTextureFormat_RGBA8UnormSrgb:
-    case WGPUTextureFormat_RG16Float:
-    case WGPUTextureFormat_R32Float:
-    case WGPUTextureFormat_R32Uint:
-    case WGPUTextureFormat_R32Sint:
-    case WGPUTextureFormat_RGB10A2Unorm:
-    case WGPUTextureFormat_RG11B10Ufloat:
-    case WGPUTextureFormat_Depth32Float:
-      return 4;
     case WGPUTextureFormat_RGBA16Float:
     case WGPUTextureFormat_RGBA16Uint:
+    case WGPUTextureFormat_RGBA16Sint:
     case WGPUTextureFormat_RG32Float:
     case WGPUTextureFormat_RG32Uint:
+    case WGPUTextureFormat_RG32Sint:
       return 8;
     case WGPUTextureFormat_RGBA32Float:
     case WGPUTextureFormat_RGBA32Uint:
+    case WGPUTextureFormat_RGBA32Sint:
       return 16;
+    default:
+      return 4;
+  }
+}
+
+static int webgpu_format_channels(WGPUTextureFormat f)
+{
+  switch (f) {
+    case WGPUTextureFormat_R8Unorm:
+    case WGPUTextureFormat_R8Snorm:
+    case WGPUTextureFormat_R8Uint:
+    case WGPUTextureFormat_R8Sint:
+    case WGPUTextureFormat_R16Float:
+    case WGPUTextureFormat_R16Uint:
+    case WGPUTextureFormat_R16Sint:
+    case WGPUTextureFormat_R32Float:
+    case WGPUTextureFormat_R32Uint:
+    case WGPUTextureFormat_R32Sint:
+      return 1;
+    case WGPUTextureFormat_RG8Unorm:
+    case WGPUTextureFormat_RG8Snorm:
+    case WGPUTextureFormat_RG8Uint:
+    case WGPUTextureFormat_RG8Sint:
+    case WGPUTextureFormat_RG16Float:
+    case WGPUTextureFormat_RG16Uint:
+    case WGPUTextureFormat_RG16Sint:
+    case WGPUTextureFormat_RG32Float:
+    case WGPUTextureFormat_RG32Uint:
+    case WGPUTextureFormat_RG32Sint:
+      return 2;
     default:
       return 4;
   }
@@ -304,6 +367,9 @@ WebGPUTexture::~WebGPUTexture()
 
 bool WebGPUTexture::init_internal()
 {
+  if (format_flag_ & GPU_FORMAT_COMPRESSED) {
+    return false; /* The caller uploads the image uncompressed (#IMB_create_gpu_texture). */
+  }
   wgpu_format_ = webgpu_texture_format(format_);
 
   WebGPUContext *ctx = ctx_get();
@@ -669,7 +735,7 @@ void WebGPUTexture::update_sub(int mip,
   void *tmp = nullptr;
   if (src_px != bpp || src_row_px != w) {
     const bool needs_convert = (src_px != bpp);
-    enum { CONV_NONE, CONV_F16, CONV_F32, CONV_11_11_10, CONV_10_10_10_2, CONV_UNORM8 } conv =
+    enum { CONV_NONE, CONV_F16, CONV_F32, CONV_11_11_10, CONV_10_10_10_2, CONV_UNORM8, CONV_PAD, CONV_INT } conv =
         CONV_NONE;
     if (needs_convert && format == GPU_DATA_FLOAT) {
       switch (wgpu_format_) {
@@ -696,6 +762,17 @@ void WebGPUTexture::update_sub(int mip,
         default:
           break;
       }
+    }
+    if (needs_convert && ((format == GPU_DATA_UBYTE && bpp == 4 && src_px == 3) ||
+                          (format == GPU_DATA_HALF_FLOAT && bpp == 8 && src_px == 6)))
+    {
+      conv = CONV_PAD; /* RGB to RGBA. */
+    }
+    if (needs_convert && ELEM(format, GPU_DATA_INT, GPU_DATA_UINT) &&
+        src_px / 4 == size_t(webgpu_format_channels(wgpu_format_)) &&
+        (format_flag_ & GPU_FORMAT_INTEGER))
+    {
+      conv = CONV_INT; /* To 8 or 16 bit. */
     }
     if (needs_convert && conv == CONV_NONE) {
       static int s_conv_log = 0;
@@ -798,6 +875,22 @@ void WebGPUTexture::update_sub(int mip,
                 dst_row[x * dst_ch + c] = uint8_t(to_unorm(v, 255));
               }
             }
+          }
+          break;
+        }
+        case CONV_PAD: {
+          const uint16_t one = (bpp == 8) ? math::float_to_half(1.0f) : 0xFFu;
+          for (uint32_t x = 0; x < w; x++) {
+            std::memcpy(dst_row + x * bpp, src_row + x * src_px, src_px);
+            std::memcpy(dst_row + x * bpp + src_px, &one, bpp - src_px);
+          }
+          break;
+        }
+        case CONV_INT: {
+          const uint32_t *s = reinterpret_cast<const uint32_t *>(src_row);
+          const uint32_t bytes = bpp / src_ch;
+          for (uint32_t x = 0; x < w * src_ch; x++) {
+            std::memcpy(dst_row + x * bytes, &s[x], bytes); /* Little endian. */
           }
           break;
         }
@@ -1089,50 +1182,36 @@ void WebGPUTexture::clear(const double4 data)
   }
 }
 
-void WebGPUTexture::read(int /*mip*/, eGPUDataFormat format, void *dst)
+void WebGPUTexture::read(int mip, eGPUDataFormat format, void *dst)
 {
   WebGPUContext *ctx = ctx_get();
   if (ctx == nullptr || texture_ == nullptr || dst == nullptr) {
     return;
   }
   /* Channel count of the destination matches the texture's component count. */
-  int channels = 4;
-  switch (wgpu_format_) {
-    case WGPUTextureFormat_R8Unorm:
-    case WGPUTextureFormat_R8Uint:
-    case WGPUTextureFormat_R16Float:
-    case WGPUTextureFormat_R16Uint:
-    case WGPUTextureFormat_R32Float:
-    case WGPUTextureFormat_R32Uint:
-    case WGPUTextureFormat_R32Sint:
-      channels = 1; break;
-    case WGPUTextureFormat_RG8Unorm:
-    case WGPUTextureFormat_RG16Float:
-    case WGPUTextureFormat_RG32Float:
-    case WGPUTextureFormat_RG32Uint:
-      channels = 2; break;
-    default:
-      channels = 4; break;
-  }
-  /* 3D / array textures (not single-layer views): the caller expects every slice. Read them one
+  const int channels = webgpu_format_channels(wgpu_format_);
+  int extent[3] = {1, 1, 1};
+  this->mip_size_get(mip, extent);
+  const int width = std::max(extent[0], 1), height = std::max(extent[1], 1);
+  /* 3D / array / cube textures (not single-layer views): the caller expects every slice. Read them one
    * by one (works with the synchronous canvas read; the async fallback stops after slice 0). */
-  const int slices = (!is_view_ && (type_ & (GPU_TEXTURE_3D | GPU_TEXTURE_ARRAY))) ?
-                         std::max(1, depth_get()) :
-                         1;
-  const size_t slice_bytes = size_t(width_get()) * size_t(std::max(1, height_get())) * channels *
-                             ((format == GPU_DATA_UBYTE) ? 1 : 4);
+  const int slices = is_view_                                            ? 1 :
+                     (type_ & GPU_TEXTURE_CUBE)                          ? std::max(d_, 6) :
+                     (type_ & (GPU_TEXTURE_3D | GPU_TEXTURE_ARRAY)) ? std::max(extent[2], 1) :
+                                                                           1;
+  const size_t slice_bytes = size_t(width) * size_t(height) * channels * webgpu_data_format_bytes(format);
   for (int z = 0; z < slices; z++) {
     if (!ctx->read_color_sync(texture_,
                               wgpu_format_,
                               0,
                               0,
-                              width_get(),
-                              std::max(1, height_get()),
+                              width,
+                              height,
                               format,
                               channels,
                               static_cast<uint8_t *>(dst) + slice_bytes * z,
                               view_layer_ + z,
-                              view_mip_))
+                              view_mip_ + mip))
     {
       break;
     }

@@ -337,12 +337,16 @@ static void apply_viewport_scissor(WGPURenderPassEncoder pass, WebGPUFrameBuffer
     int sc[4];
     fb->scissor_get(sc);
     int x = std::max(0, sc[0]);
-    int w = std::min(sc[2], size.x - x);
+    int w = std::min(sc[0] + sc[2], size.x) - x;
     int y_bottom = std::max(0, sc[1]);
-    int h = std::min(sc[3], size.y - y_bottom);
+    int h = std::min(sc[1] + sc[3], size.y) - y_bottom;
     int y = flip_y ? (size.y - y_bottom - h) : y_bottom;
     if (w > 0 && h > 0) {
       wgpuRenderPassEncoderSetScissorRect(pass, uint32_t(x), uint32_t(y), uint32_t(w), uint32_t(h));
+    }
+    else {
+      /* Nothing is visible (not the scissor of the draw before). */
+      wgpuRenderPassEncoderSetScissorRect(pass, 0, 0, 0, 0);
     }
   }
   else {
@@ -649,8 +653,9 @@ void WebGPUBatch::record_draw(int vertex_first,
     return;
   }
   WebGPUShader *shader = static_cast<WebGPUShader *>(ctx->shader);
-  if (shader == nullptr || !shader->is_valid() || shader->vertex_module() == nullptr ||
-      shader->fragment_module() == nullptr || shader->interface == nullptr)
+  WebGPUSamplerVariant *variant = shader ? ctx->sampler_variant(shader) : nullptr;
+  if (shader == nullptr || !shader->is_valid() || shader->vertex_module(variant) == nullptr ||
+      shader->fragment_module(variant) == nullptr || shader->interface == nullptr)
   {
     static int s_skip_logged = 0;
     if (shader && s_skip_logged < 200) {
@@ -659,8 +664,8 @@ void WebGPUBatch::record_draw(int vertex_first,
               "WGPU_BATCH skipped '%s' valid=%d vmod=%p fmod=%p iface=%p\n",
               shader->name_get().c_str(),
               int(shader->is_valid()),
-              (void *)shader->vertex_module(),
-              (void *)shader->fragment_module(),
+              (void *)shader->vertex_module(variant),
+              (void *)shader->fragment_module(variant),
               (void *)shader->interface);
       fflush(stderr);
     }
@@ -671,6 +676,7 @@ void WebGPUBatch::record_draw(int vertex_first,
     return;
   }
   WebGPUShaderInterface *iface = static_cast<WebGPUShaderInterface *>(shader->interface);
+  const std::vector<WgslResourceBinding> &bindings = variant ? variant->bindings : shader->render_bindings();
 
   if (instance_count == 0) {
     instance_count = 1;
@@ -1022,7 +1028,8 @@ void WebGPUBatch::record_draw(int vertex_first,
   /* Pending DRW/GPU state that shapes the pipeline. */
   const GPUState &gst = ctx->state_manager->state;
   GPUDepthTest depth_test = GPUDepthTest(gst.depth_test);
-  const bool depth_write = (gst.write_mask & GPU_WRITE_DEPTH) != 0;
+  /* No depth test = no depth write, like GL, Vulkan and Metal (WebGPU has no switch for the test). */
+  const bool depth_write = (gst.write_mask & GPU_WRITE_DEPTH) != 0 && depth_test != GPU_DEPTH_NONE;
   const GPUBlend blend = GPUBlend(gst.blend);
   /* DEBUG bisect: ENV.WGPU_TRANSP_NODEPTH=1 disables the depth test for
    * dual-source (forward transparent) draws — discriminates depth-rejection
@@ -1077,6 +1084,12 @@ void WebGPUBatch::record_draw(int vertex_first,
   /* Specialization-constant values select a distinct pipeline (WGSL overrides). */
   const uint64_t spec_h = shader->spec_hash();
   hash_append(key, &spec_h, sizeof(spec_h));
+  if (variant) {
+    hash_append(key, &variant->hash, sizeof(variant->hash));
+  }
+  /* The layout says which textures are depth textures (#make_bind_group_layout). */
+  const uint32_t depth_textures = ctx->bound_depth_textures(bindings);
+  hash_append(key, &depth_textures, sizeof(depth_textures));
   hash_append(key, &topo, sizeof(topo));
   hash_append(key, &color_count, sizeof(color_count));
   hash_append(key, color_fmt, sizeof(WGPUTextureFormat) * color_count);
@@ -1100,6 +1113,10 @@ void WebGPUBatch::record_draw(int vertex_first,
       hash_vattr(key, l.attributes[a]);
     }
   }
+  if (is_strip(prim_type) && elem_() != nullptr) {
+    const WGPUIndexFormat strip_format = static_cast<WebGPUIndexBuf *>(elem_())->wgpu_index_format();
+    hash_append(key, &strip_format, sizeof(strip_format));
+  }
   hash_append(key, &expand_points, sizeof(expand_points));
   hash_append(key, &expand_indexed, sizeof(expand_indexed));
   if (expand_points || expand_indexed) {
@@ -1107,6 +1124,9 @@ void WebGPUBatch::record_draw(int vertex_first,
   }
 
   WGPURenderPipeline pipeline = ctx->render_pipeline_get(key);
+  if (pipeline == nullptr && ctx->render_pipeline_failed(key)) {
+    return;
+  }
   if (pipeline == nullptr) {
     WGPUColorTargetState targets[GPU_FB_MAX_COLOR_ATTACHMENT] = {};
     WGPUBlendState blend_state = {};
@@ -1163,7 +1183,7 @@ void WebGPUBatch::record_draw(int vertex_first,
     }
 
     WGPUFragmentState frag = {};
-    frag.module = shader->fragment_module();
+    frag.module = shader->fragment_module(variant);
     frag.entryPoint = {"main", WGPU_STRLEN};
     frag.targetCount = uint32_t(color_count);
     frag.targets = color_count ? targets : nullptr;
@@ -1192,15 +1212,15 @@ void WebGPUBatch::record_draw(int vertex_first,
      * exactly those bindings (auto-layout would strip declared-but-unused ones,
      * mismatching our complete bind group). */
     WGPUBindGroupLayout bgl_explicit = ctx->make_bind_group_layout(
-        shader->render_bindings(), false, shader->interface);
+        bindings, false, shader->interface);
     WGPUPipelineLayout pipe_layout = ctx->make_pipeline_layout(bgl_explicit);
 
     WGPURenderPipelineDescriptor rpd = {};
     /* Label = shader name so Dawn validation errors are attributable. */
     rpd.label = {shader->name_get().c_str(), WGPU_STRLEN};
     rpd.layout = pipe_layout;
-    rpd.vertex.module = (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS) ? shader->vertex_module_depth_bias() :
-                                                                         shader->vertex_module();
+    rpd.vertex.module = (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS) ? shader->vertex_module_depth_bias(variant) :
+                                                                         shader->vertex_module(variant);
     rpd.vertex.entryPoint = {"main", WGPU_STRLEN};
     rpd.vertex.bufferCount = uint32_t(vb_layouts.size());
     rpd.vertex.buffers = vb_layouts.empty() ? nullptr : vb_layouts.data();
@@ -1274,7 +1294,7 @@ void WebGPUBatch::record_draw(int vertex_first,
      triggers lazy buffer uploads (push constants, dirty UBOs) whose GL-ordering
      guard flushes any open pass (see flush_if_pass_open). */
   BindDynOffsets dyn;
-  WGPUBindGroup bg = ctx->build_bind_group(shader, shader->render_bindings(), pipeline, nullptr, &dyn);
+  WGPUBindGroup bg = ctx->build_bind_group(shader, bindings, pipeline, nullptr, &dyn);
 
   WGPUBuffer ibuf = nullptr;
   if (elem_() != nullptr) {
@@ -1491,7 +1511,7 @@ void WebGPUBatch::record_draw(int vertex_first,
 
   /* A draw whose bind group failed to build would be a validation error that
    * POISONS the whole command buffer at submit — skip the draw instead. */
-  if (bg == nullptr && !shader->render_bindings().empty()) {
+  if (bg == nullptr && !bindings.empty()) {
     return;
   }
   ctx->occlusion_query_draw_hook();
@@ -1752,8 +1772,9 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
     return;
   }
   WebGPUShader *shader = static_cast<WebGPUShader *>(ctx->shader);
-  if (shader == nullptr || !shader->is_valid() || shader->vertex_module() == nullptr ||
-      shader->fragment_module() == nullptr || shader->interface == nullptr)
+  WebGPUSamplerVariant *variant = shader ? ctx->sampler_variant(shader) : nullptr;
+  if (shader == nullptr || !shader->is_valid() || shader->vertex_module(variant) == nullptr ||
+      shader->fragment_module(variant) == nullptr || shader->interface == nullptr)
   {
     static int s_imm_skip = 0;
     if (shader && s_imm_skip < 40) {
@@ -1769,6 +1790,7 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
     return;
   }
   WebGPUShaderInterface *iface = static_cast<WebGPUShaderInterface *>(shader->interface);
+  const std::vector<WgslResourceBinding> &bindings = variant ? variant->bindings : shader->render_bindings();
 
   /* Vertex layout from the immediate format. */
   std::vector<WGPUVertexAttribute> attrs;
@@ -1856,7 +1878,8 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   }
   const GPUState &gst = ctx->state_manager->state;
   const GPUDepthTest depth_test = GPUDepthTest(gst.depth_test);
-  const bool depth_write = (gst.write_mask & GPU_WRITE_DEPTH) != 0;
+  /* No depth test = no depth write, like GL, Vulkan and Metal (WebGPU has no switch for the test). */
+  const bool depth_write = (gst.write_mask & GPU_WRITE_DEPTH) != 0 && depth_test != GPU_DEPTH_NONE;
   const GPUBlend blend = GPUBlend(gst.blend);
   const GPUFaceCullTest cull = GPUFaceCullTest(gst.culling_test);
   const GPUStateMutable &mst = ctx->state_manager->mutable_state;
@@ -1866,6 +1889,12 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   hash_append(key, &shader->uid, sizeof(shader->uid));
   const uint64_t spec_h = shader->spec_hash();
   hash_append(key, &spec_h, sizeof(spec_h));
+  if (variant) {
+    hash_append(key, &variant->hash, sizeof(variant->hash));
+  }
+  /* The layout says which textures are depth textures (#make_bind_group_layout). */
+  const uint32_t depth_textures = ctx->bound_depth_textures(bindings);
+  hash_append(key, &depth_textures, sizeof(depth_textures));
   hash_append(key, &topo, sizeof(topo));
   hash_append(key, &color_count, sizeof(color_count));
   hash_append(key, color_fmt, sizeof(WGPUTextureFormat) * color_count);
@@ -1895,6 +1924,9 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   }
 
   WGPURenderPipeline pipeline = ctx->render_pipeline_get(key);
+  if (pipeline == nullptr && ctx->render_pipeline_failed(key)) {
+    return;
+  }
   if (pipeline == nullptr) {
     WGPUColorTargetState targets[GPU_FB_MAX_COLOR_ATTACHMENT] = {};
     WGPUBlendState blend_state = {};
@@ -1947,7 +1979,7 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
     }
 
     WGPUFragmentState frag = {};
-    frag.module = shader->fragment_module();
+    frag.module = shader->fragment_module(variant);
     frag.entryPoint = {"main", WGPU_STRLEN};
     frag.targetCount = uint32_t(color_count);
     frag.targets = color_count ? targets : nullptr;
@@ -1973,14 +2005,14 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
     }
 
     WGPUBindGroupLayout bgl_explicit = ctx->make_bind_group_layout(
-        shader->render_bindings(), false, shader->interface);
+        bindings, false, shader->interface);
     WGPUPipelineLayout pipe_layout = ctx->make_pipeline_layout(bgl_explicit);
 
     WGPURenderPipelineDescriptor rpd = {};
     rpd.label = {shader->name_get().c_str(), WGPU_STRLEN};
     rpd.layout = pipe_layout;
-    rpd.vertex.module = (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS) ? shader->vertex_module_depth_bias() :
-                                                                         shader->vertex_module();
+    rpd.vertex.module = (depth_test == GPU_DEPTH_EQUAL_REVERSE_Z_BIAS) ? shader->vertex_module_depth_bias(variant) :
+                                                                         shader->vertex_module(variant);
     rpd.vertex.entryPoint = {"main", WGPU_STRLEN};
     rpd.vertex.bufferCount = layout_count;
     rpd.vertex.buffers = layout_count ? layouts : nullptr;
@@ -2019,8 +2051,8 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
 
   /* Bind group BEFORE opening the pass (lazy uploads must not land mid-pass). */
   BindDynOffsets dyn;
-  WGPUBindGroup bg = ctx->build_bind_group(shader, shader->render_bindings(), pipeline, nullptr, &dyn);
-  if (bg == nullptr && !shader->render_bindings().empty()) {
+  WGPUBindGroup bg = ctx->build_bind_group(shader, bindings, pipeline, nullptr, &dyn);
+  if (bg == nullptr && !bindings.empty()) {
     return;
   }
 

@@ -214,6 +214,12 @@ class WebGPUBackend : public GPUBackend {
     }
   }
 
+  static uint64_t compute_pipeline_key(const WebGPUContext *ctx, const WebGPUShader *sh)
+  {
+    /* The layout says which textures are depth textures (#make_bind_group_layout). */
+    return sh->uid ^ sh->spec_hash() ^ (uint64_t(ctx->bound_depth_textures(sh->compute_bindings())) * 0x9E3779B97F4A7C15ull);
+  }
+
   void compute_dispatch(int groups_x_len, int groups_y_len, int groups_z_len) override
   {
     WebGPUContext *ctx = WebGPUContext::get();
@@ -265,8 +271,11 @@ class WebGPUBackend : public GPUBackend {
       }
       return;
     }
-    const uint64_t key = sh->uid ^ sh->spec_hash();
+    const uint64_t key = compute_pipeline_key(ctx, sh);
     WGPUComputePipeline pipe = ctx->compute_pipeline_get(key);
+    if (pipe == nullptr && ctx->compute_pipeline_failed(key)) {
+      return;
+    }
     if (pipe == nullptr) {
       WGPUBindGroupLayout bgl_explicit = ctx->make_bind_group_layout(
           sh->compute_bindings(), true, sh->interface);
@@ -644,8 +653,11 @@ class WebGPUBackend : public GPUBackend {
     {
       return;
     }
-    const uint64_t key = sh->uid ^ sh->spec_hash();
+    const uint64_t key = compute_pipeline_key(ctx, sh);
     WGPUComputePipeline pipe = ctx->compute_pipeline_get(key);
+    if (pipe == nullptr && ctx->compute_pipeline_failed(key)) {
+      return;
+    }
     if (pipe == nullptr) {
       WGPUBindGroupLayout bgl_explicit = ctx->make_bind_group_layout(
           sh->compute_bindings(), true, sh->interface);

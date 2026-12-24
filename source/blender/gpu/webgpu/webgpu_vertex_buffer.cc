@@ -178,13 +178,18 @@ void WebGPUVertexBuffer::copy_sub(VertBuf &source_buf,
                                   uint dest_first_vertex,
                                   uint vertex_len)
 {
-  /* N1b (5.3): new pure virtual. Copy through the CPU shadow (no GPU->GPU copy node on this backend). */
+  /* N1b (5.3): new pure virtual. Through the CPU shadow when there is one: the copy keeps a shadow then. */
+  const uint stride = format.stride;
   const uchar *src = static_cast<WebGPUVertexBuffer &>(source_buf).cpu_data();
   if (!src) {
-    fprintf(stderr, "WebGPUVertexBuffer::copy_sub: source has no CPU shadow, skipped\n");
+    gen_ = webgpu_buffer_gen_next();
+    WebGPUContext *ctx = WebGPUContext::get();
+    WGPUBuffer src_buffer = static_cast<WebGPUVertexBuffer &>(source_buf).wgpu_buffer(), dst_buffer = this->wgpu_buffer();
+    if (ctx && src_buffer && dst_buffer) {
+      ctx->copy_buffer(src_buffer, size_t(source_first_vertex) * stride, dst_buffer, size_t(dest_first_vertex) * stride, size_t(vertex_len) * stride);
+    }
     return;
   }
-  const uint stride = format.stride;
   this->update_sub(dest_first_vertex * stride, vertex_len * stride, src + size_t(source_first_vertex) * stride);
 }
 

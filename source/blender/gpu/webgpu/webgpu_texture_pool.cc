@@ -42,7 +42,7 @@ Texture *WebGPUTexturePool::acquire_texture_impl(int3 extent,
   /* Reuse a compatible free texture. */
   for (int64_t i : pool_.index_range()) {
     Texture *t = pool_[i].texture;
-    if (t->format_get() == format && t->width_get() == extent.x &&
+    if (t->type_get() == type && t->format_get() == format && t->width_get() == extent.x &&
         t->height_get() == extent.y && t->depth_get() == extent.z &&
         t->mip_count() == mip_len &&
         /* The wgpu-side usage is fixed at creation; usage_set() below only

@@ -1028,6 +1028,290 @@ static WGPUTextureFormat wgsl_storage_format(const std::string &type)
   return WGPUTextureFormat_RGBA8Unorm;
 }
 
+/* Replaces the names in `wgsl` (whole identifiers only), not where a function has a parameter of that name. */
+static void wgsl_rename(std::string &wgsl, const std::map<std::string, std::string> &names)
+{
+  if (names.empty()) {
+    return;
+  }
+  auto is_ident = [](const char c) { return isalnum((unsigned char)c) || c == '_'; };
+  std::string out;
+  out.reserve(wgsl.size());
+  std::set<std::string> params;
+  int depth = 0;
+  for (size_t i = 0; i < wgsl.size();) {
+    if (!is_ident(wgsl[i])) {
+      depth += (wgsl[i] == '{') - (wgsl[i] == '}');
+      if (wgsl[i] == '}' && depth == 0) {
+        params.clear();
+      }
+      out += wgsl[i++];
+      continue;
+    }
+    size_t e = i;
+    while (e < wgsl.size() && is_ident(wgsl[e])) {
+      e++;
+    }
+    const std::string word = wgsl.substr(i, e - i);
+    if (depth == 0 && word == "fn") {
+      /* `name :` in the parameter list. */
+      const size_t open = wgsl.find('(', e), body = wgsl.find('{', e);
+      for (size_t c = open; c != std::string::npos && c < body; c = wgsl.find(" : ", c + 1)) {
+        size_t n = c;
+        while (n > open && is_ident(wgsl[n - 1])) {
+          n--;
+        }
+        params.insert(wgsl.substr(n, c - n));
+      }
+    }
+    const auto it = names.find(word);
+    out += (it != names.end() && params.count(word) == 0) ? it->second : word;
+    i = e;
+  }
+  wgsl = std::move(out);
+}
+
+/* `@group(0u) @binding(Nu) var<...> name : type;` */
+struct WgslVarDecl {
+  size_t start = 0, end = 0; /* From `@group` to behind the `;`. */
+  uint32_t binding = 0;
+  std::string head, name, type; /* head = `var<...>` */
+};
+
+static std::vector<WgslVarDecl> wgsl_var_decls(const std::string &wgsl)
+{
+  std::vector<WgslVarDecl> decls;
+  for (size_t p = wgsl.find("@group("); p != std::string::npos; p = wgsl.find("@group(", p + 1)) {
+    const size_t bind = wgsl.find("@binding(", p), semi = wgsl.find(';', p);
+    if (bind == std::string::npos || semi == std::string::npos || bind > semi) {
+      continue;
+    }
+    const size_t var = wgsl.find("var", bind);
+    if (var == std::string::npos || var > semi) {
+      continue;
+    }
+    size_t name = var + 3;
+    if (wgsl[name] == '<') {
+      name = wgsl.find('>', name) + 1;
+    }
+    const size_t colon = wgsl.find(':', name);
+    if (colon == std::string::npos || colon > semi) {
+      continue;
+    }
+    WgslVarDecl d;
+    d.start = p;
+    d.end = semi + 1;
+    d.binding = uint32_t(atoi(wgsl.c_str() + bind + strlen("@binding(")));
+    d.head = wgsl.substr(var, name - var);
+    d.name = trim_ws(wgsl.substr(name, colon - name));
+    d.type = trim_ws(wgsl.substr(colon + 1, semi - colon - 1));
+    decls.push_back(std::move(d));
+  }
+  return decls;
+}
+
+static std::string wgsl_var_decl(const uint32_t binding, const std::string &head, const std::string &name, const std::string &type)
+{
+  return "@group(0u) @binding(" + std::to_string(binding) + "u) " + head + " " + name + " : " + type + ";";
+}
+
+/* --- Things the device can not do (iPad Safari), changed in the translated WGSL: the keys of the WGSL cache are the hash of the
+ * GLSL, so they and the cached shaders are the same on every device. --- */
+
+static bool webgpu_device_has(const WGPUFeatureName feature)
+{
+  Context *ctx = Context::get();
+  WGPUDevice device = ctx ? static_cast<WebGPUContext *>(ctx)->device() : nullptr;
+  return device == nullptr || wgpuDeviceHasFeature(device, feature);
+}
+
+/* Position of the bracket that closes the one at `open`. */
+static size_t wgsl_matching(const std::string &wgsl, const size_t open, const char o, const char c)
+{
+  int depth = 0;
+  for (size_t p = open; p < wgsl.size(); p++) {
+    depth += (wgsl[p] == o) - (wgsl[p] == c);
+    if (depth == 0) {
+      return p;
+    }
+  }
+  return std::string::npos;
+}
+
+/* Without the `clip-distances` feature: the distances go to the fragment shader, which discards (like Vulkan without
+ * `shaderClipDistance`). They are only in the WGSL when the shader writes them. */
+static void wgsl_emulate_clip_distances(std::string &vertex, std::string &fragment, const char *name)
+{
+  const std::string enable = "enable clip_distances;", attr = "@builtin(clip_distances)";
+  const size_t member = vertex.find(attr);
+  if (member == std::string::npos || webgpu_device_has(WGPUFeatureName_ClipDistances)) {
+    return;
+  }
+  auto fail = [&](const char *why) { fprintf(stderr, "WGPU_CLIP '%s': %s\n", name, why); };
+  /* `struct tint_symbol { ... }` and its constructor call at the end of the entry point. */
+  const size_t open = vertex.rfind('{', member);
+  const size_t head = vertex.rfind("struct ", open);
+  const size_t close = vertex.find('}', member);
+  const size_t member_end = vertex.find(",\n", member);
+  const size_t colon = vertex.find(':', member);
+  if (open == std::string::npos || head == std::string::npos || close == std::string::npos ||
+      member_end == std::string::npos || member_end > close || colon > member_end)
+  {
+    return fail("unknown output struct");
+  }
+  const std::string type_name = trim_ws(vertex.substr(head + 7, open - head - 7));
+  const int len = atoi(vertex.c_str() + vertex.find(',', colon) + 1);
+  const size_t entry = vertex.find("@vertex");
+  const std::string call = "return " + type_name + "(";
+  const size_t ret = vertex.find(call, entry);
+  if (ret == std::string::npos) {
+    return fail("no return of the output struct");
+  }
+  /* The argument of the member. */
+  int index = 0;
+  for (size_t p = vertex.find(",\n", open); p < member; p = vertex.find(",\n", p + 1)) {
+    index++;
+  }
+  const size_t args = ret + call.size() - 1, args_end = wgsl_matching(vertex, args, '(', ')');
+  size_t arg = args + 1;
+  int depth = 0;
+  for (size_t p = args + 1; p < args_end && index > 0; p++) {
+    depth += (vertex[p] == '(') - (vertex[p] == ')');
+    if (vertex[p] == ',' && depth == 0) {
+      index--;
+      arg = p + 1;
+    }
+  }
+  const size_t arg_end = std::min(vertex.find(',', arg), args_end);
+  const std::string value = trim_ws(vertex.substr(arg, arg_end - arg));
+  /* Two free locations. */
+  const std::string outputs = vertex.substr(open, close - open);
+  std::vector<int> free_locations;
+  for (int l = 15; l >= 0 && free_locations.size() < 2; l--) {
+    if (outputs.find("@location(" + std::to_string(l) + "u)") == std::string::npos) {
+      free_locations.push_back(l);
+    }
+  }
+  const size_t frag_entry = fragment.find("@fragment");
+  const size_t frag_open = (frag_entry == std::string::npos) ? frag_entry : fragment.find('(', fragment.find("fn ", frag_entry));
+  if (free_locations.size() < 2 || frag_open == std::string::npos) {
+    return fail("no free location or no fragment shader");
+  }
+  std::string members, values, inputs;
+  for (int i = 0; i < 2; i++) {
+    const std::string decl = "@location(" + std::to_string(free_locations[i]) + "u) wgpu_clip_" + std::to_string(i) + " : vec3<f32>";
+    members += (i ? ",\n  " : "") + decl;
+    inputs += decl + ", ";
+    values += std::string(i ? ", " : "") + "vec3<f32>(";
+    for (int c = i * 3; c < i * 3 + 3; c++) {
+      values += (c % 3 ? ", " : "") + (c < len ? value + "[" + std::to_string(c) + "u]" : std::string("0.0f"));
+    }
+    values += ")";
+  }
+  vertex.replace(arg, arg_end - arg, " " + values);
+  vertex.replace(member, member_end - member, members);
+  const size_t en = vertex.find(enable);
+  if (en != std::string::npos) {
+    vertex.erase(en, enable.size());
+  }
+  const size_t frag_close = wgsl_matching(fragment, frag_open, '(', ')');
+  const size_t frag_body = fragment.find('{', frag_close);
+  fragment.insert(frag_body + 1,
+                  "\n  if ((any((wgpu_clip_0 < vec3<f32>(0.0f))) || any((wgpu_clip_1 < vec3<f32>(0.0f))))) {\n    discard;\n  }");
+  fragment.insert(frag_open + 1, inputs);
+}
+
+/* Without the `texture-formats-tier2` feature only one-channel 32 bit storage images can be read AND written by a shader. For the
+ * others the image becomes write only and its content is copied to a storage buffer before the dispatch
+ * (WebGPUContext::rw_image_buffer), loads come from there. Stores go to both, so a dispatch sees what it wrote. */
+static void wgsl_emulate_read_write_images(std::string &wgsl, const char *name)
+{
+  if (wgsl.find("read_write>") == std::string::npos) {
+    return;
+  }
+  std::string helpers;
+  std::vector<std::pair<std::string, int>> images;
+  std::string out;
+  size_t last = 0;
+  for (const WgslVarDecl &d : wgsl_var_decls(wgsl)) {
+    if (d.type.compare(0, 16, "texture_storage_") != 0 || d.type.find("read_write") == std::string::npos ||
+        d.type.find("<r32") != std::string::npos || webgpu_device_has(WGPUFeatureName_TextureFormatsTier2))
+    {
+      continue;
+    }
+    const bool rgba16 = d.type.find("<rgba16float") != std::string::npos, rgba32 = d.type.find("<rgba32float") != std::string::npos,
+               r16 = d.type.find("<r16float") != std::string::npos;
+    if (!rgba16 && !rgba32 && !r16) {
+      fprintf(stderr, "WGPU_RW_IMAGE '%s' %s : %s is not supported\n", name, d.name.c_str(), d.type.c_str());
+      continue;
+    }
+    std::string type = d.type;
+    type.replace(type.find("read_write"), 10, "write");
+    const std::string buf = "wgpu_rwbuf_" + d.name;
+    out.append(wgsl, last, d.start - last);
+    last = d.end;
+    out += wgsl_var_decl(d.binding, d.head, d.name, type) + "\n\n" +
+           wgsl_var_decl(d.binding + 400, "var<storage, read_write>", buf, "array<u32>");
+
+    const bool is_3d = type.find("_3d<") != std::string::npos, is_array = type.find("_2d_array<") != std::string::npos;
+    const std::string params = is_3d ? "c : vec3<i32>" : is_array ? "c : vec2<i32>, l : i32" : "c : vec2<i32>";
+    const std::string layer = is_3d ? "c.z" : is_array ? "l" : "0i";
+    const std::string layers = is_3d ? "textureDimensions(" + d.name + ").z" : is_array ? "textureNumLayers(" + d.name + ")" : "1u";
+    const std::string bytes = rgba32 ? "16u" : rgba16 ? "8u" : "2u";
+    const std::string args = is_3d ? "c" : is_array ? "c, l" : "c";
+    /* Texel index, rows are aligned to 256 bytes. Outside of the image: load = 0, store = nothing. */
+    helpers += "\nfn wgpu_rwpos_" + d.name + "(" + params + ") -> u32 {\n  let s = textureDimensions(" + d.name + ");\n" +
+               "  if ((((((c.x < 0i) || (c.y < 0i)) || (" + layer + " < 0i)) || (u32(c.x) >= s.x)) || (u32(c.y) >= s.y)) || (u32(" + layer +
+               ") >= " + layers + ")) {\n    return 0xffffffffu;\n  }\n" + "  let row = ((((s.x * " + bytes + ") + 255u) & 0xffffff00u) / " +
+               bytes + ");\n  return ((((u32(" + layer + ") * s.y) + u32(c.y)) * row) + u32(c.x));\n}\n";
+    helpers += "\nfn wgpu_rwload_" + d.name + "(" + params + ") -> vec4<f32> {\n  let i = wgpu_rwpos_" + d.name + "(" + args +
+               ");\n  if (i == 0xffffffffu) {\n    return vec4<f32>();\n  }\n";
+    if (rgba16) {
+      helpers += "  return vec4<f32>(unpack2x16float(" + buf + "[(i * 2u)]), unpack2x16float(" + buf + "[((i * 2u) + 1u)]));\n}\n";
+    }
+    else if (rgba32) {
+      helpers += "  return bitcast<vec4<f32>>(vec4<u32>(" + buf + "[(i * 4u)], " + buf + "[((i * 4u) + 1u)], " + buf + "[((i * 4u) + 2u)], " +
+                 buf + "[((i * 4u) + 3u)]));\n}\n";
+    }
+    else {
+      helpers += "  return vec4<f32>(unpack2x16float(" + buf + "[(i / 2u)])[(i & 1u)], 0.0f, 0.0f, 1.0f);\n}\n";
+    }
+    helpers += "\nfn wgpu_rwstore_" + d.name + "(" + params + ", v : vec4<f32>) {\n  textureStore(" + d.name + ", " + args + ", v);\n";
+    if (r16) {
+      /* Two texels in one word: another invocation may write the other half. No shader reads what it wrote. */
+    }
+    else {
+      helpers += "  let i = wgpu_rwpos_" + d.name + "(" + args + ");\n  if (i != 0xffffffffu) {\n";
+      if (rgba16) {
+        helpers += "    " + buf + "[(i * 2u)] = pack2x16float(v.xy);\n    " + buf + "[((i * 2u) + 1u)] = pack2x16float(v.zw);\n";
+      }
+      else {
+        helpers += "    let b = bitcast<vec4<u32>>(v);\n";
+        for (int c = 0; c < 4; c++) {
+          helpers += "    " + buf + "[((i * 4u) + " + std::to_string(c) + "u)] = b[" + std::to_string(c) + "u];\n";
+        }
+      }
+      helpers += "  }\n";
+    }
+    helpers += "}\n";
+    images.emplace_back(d.name, 0);
+  }
+  if (images.empty()) {
+    return;
+  }
+  out.append(wgsl, last, std::string::npos);
+  for (const auto &image : images) {
+    for (const char *op : {"Load", "Store"}) {
+      const std::string from = std::string("texture") + op + "(" + image.first + ", ";
+      const std::string to = std::string(op[0] == 'L' ? "wgpu_rwload_" : "wgpu_rwstore_") + image.first + "(";
+      for (size_t p = out.find(from); p != std::string::npos; p = out.find(from, p + to.size())) {
+        out.replace(p, from.size(), to);
+      }
+    }
+  }
+  wgsl = out + helpers;
+}
+
 /* Parse `@group(0u) @binding(Nu) var<...> name : type;` declarations from WGSL
  * and append them to `out`. WGSL is the source of truth for the pipeline's
  * expected bindings (Tint renumbers after splitting combined image-samplers). */
@@ -1081,6 +1365,14 @@ static void parse_wgsl_bindings(const std::string &wgsl,
         b.kind = WgslResourceBinding::UBO;
         b.res_name = strip_buffer_typename(type);
       }
+    }
+    else if (varname.compare(0, 11, "wgpu_rwbuf_") == 0) {
+      /* See wgsl_emulate_read_write_images. */
+      b.kind = WgslResourceBinding::SSBO;
+      b.buffer_type = WGPUBufferBindingType_Storage;
+      b.writable = true;
+      b.rw_image = true;
+      b.res_name = varname.substr(11);
     }
     else if (decl.compare(0, 11, "var<storage") == 0) {
       b.kind = WgslResourceBinding::SSBO;
@@ -1362,6 +1654,13 @@ WebGPUShader::~WebGPUShader()
   /* The cached bind groups keep their buffers and textures alive. */
   WebGPUContext::clear_bind_group_cache_all_contexts();
   WebGPUContext::free_shader_pipelines_all_contexts(uid);
+  for (const std::unique_ptr<WebGPUSamplerVariant> &v : sampler_variants_) {
+    for (WGPUShaderModule m : {v->vertex_module, v->vertex_module_depth_bias, v->fragment_module}) {
+      if (m) {
+        wgpuShaderModuleRelease(m);
+      }
+    }
+  }
   if (vertex_module_) {
     wgpuShaderModuleRelease(vertex_module_);
   }
@@ -1465,9 +1764,88 @@ void WebGPUShader::uniform_int(int location, int comp_len, int array_size, const
   }
 }
 
-WGPUShaderModule WebGPUShader::vertex_module()
+/* One declaration per sampler group is left, with the binding of the group. */
+static void wgsl_merge_samplers(std::string &wgsl, const std::vector<std::pair<uint32_t, uint32_t>> &remap)
+{
+  std::map<uint32_t, std::string> group_name;
+  std::map<std::string, std::string> names;
+  std::string out;
+  size_t last = 0;
+  for (const WgslVarDecl &d : wgsl_var_decls(wgsl)) {
+    if (d.type != "sampler") {
+      continue;
+    }
+    const auto it = std::find_if(remap.begin(), remap.end(), [&](const auto &r) { return r.first == d.binding; });
+    if (it == remap.end()) {
+      continue;
+    }
+    out.append(wgsl, last, d.start - last);
+    last = d.end;
+    const auto g = group_name.find(it->second);
+    if (g == group_name.end()) {
+      group_name[it->second] = d.name;
+      out += wgsl_var_decl(it->second, d.head, d.name, d.type);
+    }
+    else {
+      names[d.name] = g->second;
+    }
+  }
+  out.append(wgsl, last, std::string::npos);
+  wgsl = std::move(out);
+  wgsl_rename(wgsl, names);
+}
+
+WebGPUSamplerVariant *WebGPUShader::sampler_variant(FunctionRef<uint64_t(const WgslResourceBinding &)> group_of)
+{
+  std::vector<std::pair<uint32_t, uint32_t>> remap;
+  std::vector<std::pair<uint64_t, uint32_t>> groups;
+  uint64_t hash = 1469598103934665603ull;
+  for (const WgslResourceBinding &b : render_bindings_) {
+    if (b.kind != WgslResourceBinding::SAMPLER) {
+      continue;
+    }
+    const uint64_t id = group_of(b);
+    const auto g = std::find_if(groups.begin(), groups.end(), [&](const auto &x) { return x.first == id; });
+    const uint32_t target = (g == groups.end()) ? b.binding : g->second;
+    if (g == groups.end()) {
+      groups.emplace_back(id, b.binding);
+    }
+    remap.emplace_back(b.binding, target);
+    hash = (hash ^ target) * 1099511628211ull;
+  }
+  for (const std::unique_ptr<WebGPUSamplerVariant> &v : sampler_variants_) {
+    if (v->hash == hash) {
+      return v.get();
+    }
+  }
+  std::unique_ptr<WebGPUSamplerVariant> v = std::make_unique<WebGPUSamplerVariant>();
+  v->hash = hash;
+  for (const WgslResourceBinding &b : render_bindings_) {
+    if (b.kind == WgslResourceBinding::SAMPLER &&
+        std::find(remap.begin(), remap.end(), std::pair<uint32_t, uint32_t>(b.binding, b.binding)) == remap.end())
+    {
+      continue;
+    }
+    v->bindings.push_back(b);
+  }
+  v->remap = std::move(remap);
+  fprintf(stderr, "WGPU_SAMPLERS '%s' %d -> %zu\n", name_get().c_str(), render_samplers_num_, groups.size());
+  fflush(stderr);
+  sampler_variants_.push_back(std::move(v));
+  return sampler_variants_.back().get();
+}
+
+WGPUShaderModule WebGPUShader::vertex_module(WebGPUSamplerVariant *variant)
 {
   ensure_translated();
+  if (variant != nullptr) {
+    if (variant->vertex_module == nullptr && !vertex_wgsl_.empty()) {
+      std::string wgsl = vertex_wgsl_;
+      wgsl_merge_samplers(wgsl, variant->remap);
+      variant->vertex_module = webgpu_module_from_wgsl(wgsl);
+    }
+    return variant->vertex_module;
+  }
   if (vertex_module_ == nullptr && !vertex_wgsl_.empty()) {
     vertex_module_ = webgpu_module_from_wgsl(vertex_wgsl_);
   }
@@ -1507,11 +1885,15 @@ int webgpu_depth_jitter()
   return mode;
 }
 
-WGPUShaderModule WebGPUShader::vertex_module_depth_bias()
+WGPUShaderModule WebGPUShader::vertex_module_depth_bias(WebGPUSamplerVariant *variant)
 {
   ensure_translated();
-  if (vertex_module_depth_bias_ == nullptr && !vertex_wgsl_.empty()) {
+  WGPUShaderModule &module = variant ? variant->vertex_module_depth_bias : vertex_module_depth_bias_;
+  if (module == nullptr && !vertex_wgsl_.empty()) {
     std::string wgsl = vertex_wgsl_;
+    if (variant) {
+      wgsl_merge_samplers(wgsl, variant->remap);
+    }
     /* The reversed depth is `(w - z) / 2w`: z and w carry a rounding error of up to 2^-23 of their size, so two
      * compilations of the same math differ by about 2^-24 in depth, whatever the depth is. */
     if (!(webgpu_depth_jitter() & 1) &&
@@ -1531,16 +1913,24 @@ WGPUShaderModule WebGPUShader::vertex_module_depth_bias()
                               "((" DEPTH_NOISE_HASH " * 2.0f) - 1.0f)));");
     }
 #undef DEPTH_NOISE_HASH
-    vertex_module_depth_bias_ = webgpu_module_from_wgsl(wgsl);
+    module = webgpu_module_from_wgsl(wgsl);
   }
-  return vertex_module_depth_bias_;
+  return module;
 }
 
-WGPUShaderModule WebGPUShader::fragment_module()
+WGPUShaderModule WebGPUShader::fragment_module(WebGPUSamplerVariant *variant)
 {
   ensure_translated();
+  if (variant != nullptr) {
+    if (variant->fragment_module == nullptr && !fragment_wgsl_.empty()) {
+      std::string wgsl = fragment_wgsl_;
+      wgsl_merge_samplers(wgsl, variant->remap);
+      variant->fragment_module = webgpu_module_from_wgsl(wgsl);
+    }
+    return variant->fragment_module;
+  }
   if (fragment_module_ == nullptr && !fragment_wgsl_.empty()) {
-    fragment_module_ = webgpu_module_from_wgsl(fragment_wgsl_);
+    fragment_module_ = webgpu_module_from_wgsl(fragment_wgsl_); /* Never for a shader that needs variants. */
     if (fragment_module_ != nullptr) {
       std::string().swap(fragment_wgsl_);
     }
@@ -2247,8 +2637,8 @@ static void resolve_binding_slots(const ShaderInterface *iface,
         slot_max = WEBGPU_MAX_UBO;
         break;
       case WgslResourceBinding::SSBO:
-        in = b.texel_buffer ? iface->uniform_get(name) : iface->ssbo_get(name);
-        slot_max = b.texel_buffer ? WEBGPU_MAX_TEX : WEBGPU_MAX_SSBO;
+        in = (b.texel_buffer || b.rw_image) ? iface->uniform_get(name) : iface->ssbo_get(name);
+        slot_max = b.texel_buffer ? WEBGPU_MAX_TEX : b.rw_image ? WEBGPU_MAX_IMAGE : WEBGPU_MAX_SSBO;
         break;
       case WgslResourceBinding::TEXTURE:
         in = iface->uniform_get(name);
@@ -2373,11 +2763,16 @@ void WebGPUShader::ensure_translated()
   }
 
   if (translated) {
+    wgsl_emulate_clip_distances(vertex_wgsl_, fragment_wgsl_, name_get().c_str());
+    wgsl_emulate_read_write_images(compute_wgsl_, name_get().c_str());
     parse_wgsl_bindings(vertex_wgsl_, render_bindings_, 1);
     parse_wgsl_bindings(fragment_wgsl_, render_bindings_, 2);
     parse_wgsl_bindings(compute_wgsl_, compute_bindings_);
     resolve_binding_slots(this->interface, render_bindings_);
     resolve_binding_slots(this->interface, compute_bindings_);
+    for (const WgslResourceBinding &b : render_bindings_) {
+      render_samplers_num_ += (b.kind == WgslResourceBinding::SAMPLER);
+    }
     frag_output_mask_ = parse_fragment_output_mask(fragment_wgsl_);
     wrap_bare_frag_depth(fragment_wgsl_);
     parse_vertex_inputs(vertex_wgsl_, vertex_inputs_);

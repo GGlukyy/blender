@@ -15,6 +15,7 @@
 
 #include "webgpu_context.hh"
 #include "webgpu_storage_buffer.hh"
+#include "webgpu_vertex_buffer.hh"
 
 namespace blender::gpu {
 
@@ -217,13 +218,20 @@ void WebGPUStorageBuf::clear(uint32_t clear_value)
   }
 }
 
-void WebGPUStorageBuf::copy_sub(VertBuf * /*src*/,
-                                uint /*dst_offset*/,
-                                uint /*src_offset*/,
-                                uint /*copy_size*/)
+void WebGPUStorageBuf::copy_sub(VertBuf *src, uint dst_offset, uint src_offset, uint copy_size)
 {
-  /* TODO: GPU-side buffer-to-buffer copy via a command encoder. Requires the
-   * VertBuf WebGPU buffer handle. */
+  WebGPUContext *ctx = webgpu_context_get();
+  WGPUBuffer src_buffer = src ? static_cast<WebGPUVertexBuffer *>(src)->wgpu_buffer() : nullptr;
+  if (ctx == nullptr || ctx->device() == nullptr || src_buffer == nullptr || copy_size == 0) {
+    return;
+  }
+  ensure_buffer();
+  if (dirty_ && data_ && buffer_) {
+    cow_if_pass_open(ctx);
+    wgpu_counted_write(ctx->queue(), buffer_, 0, data_, alloc_size_);
+    dirty_ = false;
+  }
+  ctx->copy_buffer(src_buffer, src_offset, buffer_, dst_offset, copy_size);
 }
 
 void WebGPUStorageBuf::read(void *data)

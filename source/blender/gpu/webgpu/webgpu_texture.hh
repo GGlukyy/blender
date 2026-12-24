@@ -139,6 +139,13 @@ class WebGPUTexture : public Texture {
   {
     return texture_;
   }
+  /** The part of the texture that #make_view_of shows. */
+  uint64_t view_window_key() const
+  {
+    return uint64_t(uint8_t(view_mip_)) | uint64_t(uint8_t(mipmaps_)) << 8 | uint64_t(uint16_t(view_layer_)) << 16 |
+           uint64_t(uint16_t((type_ & GPU_TEXTURE_1D) ? h_ : d_)) << 32 | uint64_t(uint8_t(type_)) << 48 |
+           uint64_t(wgpu_format_) << 56;
+  }
   int view_mip() const
   {
     return view_mip_;
