@@ -39,6 +39,12 @@ static CLG_LogRef LOG = {"image.gpu"};
 
 static bool imb_is_grayscale_texture_format_compatible(const ImBuf *ibuf)
 {
+#ifdef __EMSCRIPTEN__
+  /* WebGPU texture views have no swizzle ("rrra"): gray images would be red as a color and too low as a value
+   * (roughness, bump). Upload them as RGBA (G18 #2). */
+  UNUSED_VARS(ibuf);
+  return false;
+#endif
   if (ibuf->color_mode != ImColorMode::BW) {
     return false;
   }
