@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
 #include "GPU_vertex_format.hh"
@@ -383,7 +384,7 @@ static void hash_vattr(uint64_t &h, const WGPUVertexAttribute &a)
  * WebGPU points are 1px, so point draws are expanded to quads in the vertex stage. The
  * non-indexed path uses per-instance vertex stepping, which cannot honour an index buffer —
  * but edit-mode vertices (overlay_edit_mesh_vert) are drawn indexed. For those we gather the
- * attributes of the indexed points on the CPU, replicate each point 4x and draw
+ * attributes of the indexed points, replicate each point 4x and draw
  * `[4p, 4p+1, 4p+2, 4p+2, 4p+1, 4p+3]` triangles from a shared quad index buffer: the vertex
  * index (4p + corner) feeds the unchanged wrapper's corner formula, and instance index /
  * `instance_first` stay intact (draw resource id). Design: architect, 16. 10. 2026.
@@ -458,6 +459,92 @@ static WGPUBuffer point_quad_index_buffer(WebGPUContext *ctx, uint32_t points)
     }
   }
   return s_buf;
+}
+
+/* Vertices of the quads: `dst[4 * p + corner] = src[verts[p]]`, on the GPU because a vertex buffer keeps no CPU copy after the
+ * upload (like GL). `verts[p]` UINT32_MAX = hidden, any vertex. Recorded outside any render pass. */
+static bool point_expand_gather(WebGPUContext *ctx, WGPUBuffer src, WGPUBuffer verts, WGPUBuffer dst, const uint32_t points, const uint32_t stride)
+{
+  static WGPUDevice s_dev = nullptr;
+  static WGPUShaderModule s_module = nullptr;
+  static std::map<uint32_t, WGPUComputePipeline> s_pipes; /* Per stride. */
+  WGPUDevice dev = ctx->device();
+  if (s_dev != dev) {
+    s_dev = dev;
+    s_module = nullptr;
+    s_pipes.clear();
+  }
+  if (s_module == nullptr) {
+    static const char *WGSL =
+        "@group(0) @binding(0) var<storage, read> src : array<u32>;\n"
+        "@group(0) @binding(1) var<storage, read> verts : array<u32>;\n"
+        "@group(0) @binding(2) var<storage, read_write> dst : array<u32>;\n"
+        "override words : u32 = 3u;\n"
+        "override row : u32 = 1u;\n"
+        "@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g : vec3u) {\n"
+        "  let p = g.x + g.y * row;\n"
+        "  if (p >= arrayLength(&verts)) { return; }\n"
+        "  let v = select(verts[p], 0u, verts[p] == 0xffffffffu);\n"
+        "  for (var w = 0u; w < words; w++) {\n"
+        "    let x = src[v * words + w];\n"
+        "    for (var c = 0u; c < 4u; c++) { dst[(p * 4u + c) * words + w] = x; }\n"
+        "  }\n"
+        "}\n";
+    WGPUShaderSourceWGSL wsrc = {};
+    wsrc.chain.sType = WGPUSType_ShaderSourceWGSL;
+    wsrc.code = {WGSL, WGPU_STRLEN};
+    WGPUShaderModuleDescriptor md = {};
+    md.nextInChain = &wsrc.chain;
+    md.label = {"point_expand_gather", WGPU_STRLEN};
+    s_module = wgpuDeviceCreateShaderModule(dev, &md);
+  }
+  const uint32_t groups_max = 32768;
+  WGPUComputePipeline &pipe = s_pipes[stride / 4];
+  if (pipe == nullptr) {
+    WGPUConstantEntry constants[2] = {};
+    constants[0].key = {"words", WGPU_STRLEN};
+    constants[0].value = stride / 4;
+    constants[1].key = {"row", WGPU_STRLEN};
+    constants[1].value = groups_max * 256;
+    WGPUComputePipelineDescriptor cpd = {};
+    cpd.label = {"point_expand_gather", WGPU_STRLEN};
+    cpd.compute.module = s_module;
+    cpd.compute.entryPoint = {"main", WGPU_STRLEN};
+    cpd.compute.constantCount = 2;
+    cpd.compute.constants = constants;
+    pipe = wgpuDeviceCreateComputePipeline(dev, &cpd);
+  }
+  ctx->render_pass_end();
+  WGPUCommandEncoder enc = ctx->ensure_encoder();
+  if (pipe == nullptr || enc == nullptr) {
+    return false;
+  }
+  WGPUBindGroupEntry ent[3] = {};
+  const WGPUBuffer buffers[3] = {src, verts, dst};
+  for (int i = 0; i < 3; i++) {
+    ent[i].binding = uint32_t(i);
+    ent[i].buffer = buffers[i];
+    ent[i].size = (i == 1) ? uint64_t(points) * 4 : WGPU_WHOLE_SIZE;
+  }
+  WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
+  WGPUBindGroupDescriptor bgd = {};
+  bgd.layout = bgl;
+  bgd.entryCount = 3;
+  bgd.entries = ent;
+  WGPUBindGroup bg = wgpuDeviceCreateBindGroup(dev, &bgd);
+  wgpuBindGroupLayoutRelease(bgl);
+  if (bg == nullptr) {
+    return false;
+  }
+  const uint32_t groups = (points + 255) / 256;
+  WGPUComputePassEncoder cp = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+  wgpuComputePassEncoderSetPipeline(cp, pipe);
+  wgpuComputePassEncoderSetBindGroup(cp, 0, bg, 0, nullptr);
+  wgpuComputePassEncoderDispatchWorkgroups(cp, std::min(groups, groups_max), (groups + groups_max - 1) / groups_max, 1);
+  wgpuComputePassEncoderEnd(cp);
+  wgpuComputePassEncoderRelease(cp);
+  wgpuBindGroupRelease(bg);
+  return true;
 }
 
 /* WebGPU has no triangle fans (pipeline topology is TriangleList for GPU_PRIM_TRI_FAN):
@@ -846,7 +933,7 @@ void WebGPUBatch::record_draw(int vertex_first,
     }
   }
 
-  /* Indexed point draws (edit-mode vertices): de-index + replicate 4x on the CPU.
+  /* Indexed point draws (edit-mode vertices): de-index + replicate 4x.
    * INDIRECT point draws (PassMain: edit-lattice points, point cloud edit, H67) replicate every
    * vertex / index slot 4x the same way; their GPU-generated commands are rewritten by
    * point_indirect_convert. */
@@ -878,8 +965,8 @@ void WebGPUBatch::record_draw(int vertex_first,
       }
       const_cast<WebGPUVertexBuffer *>(vs)->wgpu_buffer(); /* Upload pending data. */
       /* A single-attribute deinterleaved VBO (UV editor verts) is laid out like an interleaved one. */
-      ok = ok && vs->cpu_data() != nullptr &&
-           (!vs->format.deinterleaved || vs->format.attr_len == 1) && vs->format.stride > 0;
+      ok = ok && (!vs->format.deinterleaved || vs->format.attr_len == 1) && vs->format.stride > 0 &&
+           (vs->format.stride & 3) == 0;
       any_src = vs;
     }
     if (!pibo && any_src != nullptr) {
@@ -893,8 +980,7 @@ void WebGPUBatch::record_draw(int vertex_first,
                 pibo ? int(pibo->is_subrange()) : 0, pibo ? pibo->index_len_raw() : 0, first);
         for (const WebGPUVertexBuffer *vs : vb_src) {
           if (vs) {
-            fprintf(stderr, "WGPU_PTS   vbo cpu=%d deinterleaved=%d stride=%u\n", int(vs->cpu_data() != nullptr),
-                    int(vs->format.deinterleaved), uint(vs->format.stride));
+            fprintf(stderr, "WGPU_PTS   vbo deinterleaved=%d stride=%u\n", int(vs->format.deinterleaved), uint(vs->format.stride));
           }
         }
         fflush(stderr);
@@ -967,30 +1053,35 @@ void WebGPUBatch::record_draw(int vertex_first,
         pe.base = base;
         pe.bufs.assign(vb_src.size(), nullptr);
         pe.vbo_gens.assign(vb_src.size(), {nullptr, 0});
-        for (size_t i = 0; i < vb_src.size() && pe.points > 0; i++) {
+        WGPUBuffer vert_ids = nullptr;
+        if (pe.points > 0) {
+          WGPUBufferDescriptor vbd = {};
+          vbd.label = {"point_expand_verts", WGPU_STRLEN};
+          vbd.size = verts.size() * sizeof(uint32_t);
+          vbd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+          vert_ids = wgpuDeviceCreateBuffer(ctx->device(), &vbd);
+          if (vert_ids) {
+            wgpu_counted_write(ctx->queue(), vert_ids, 0, verts.data(), vbd.size);
+          }
+        }
+        for (size_t i = 0; i < vb_src.size() && vert_ids; i++) {
           const WebGPUVertexBuffer *vs = vb_src[i];
           if (vs == nullptr) {
             continue;
           }
-          const size_t stride = vs->format.stride;
-          std::vector<uint8_t> dst(size_t(pe.points) * 4 * stride);
-          const uint8_t *src = vs->cpu_data();
-          for (uint32_t p = 0; p < pe.points; p++) {
-            const uint8_t *s = src + size_t(verts[p] == UINT32_MAX ? 0 : verts[p]) * stride;
-            for (uint32_t c = 0; c < 4; c++) {
-              std::memcpy(&dst[(size_t(p) * 4 + c) * stride], s, stride);
-            }
-          }
           WGPUBufferDescriptor bd = {};
           bd.label = {"point_expand_vbo", WGPU_STRLEN};
-          bd.size = (dst.size() + 3) & ~size_t(3);
-          bd.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
+          bd.size = uint64_t(pe.points) * 4 * vs->format.stride;
+          bd.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
           pe.bufs[i] = wgpu_buffer_acquire(ctx->device(), &bd);
-          if (pe.bufs[i]) {
-            dst.resize(bd.size);
-            wgpu_counted_write(ctx->queue(), pe.bufs[i], 0, dst.data(), dst.size());
+          if (pe.bufs[i] && !point_expand_gather(ctx, vb_buffers[i], vert_ids, pe.bufs[i], pe.points, vs->format.stride)) {
+            wgpu_buffer_free(pe.bufs[i]);
+            pe.bufs[i] = nullptr;
           }
           pe.vbo_gens[i] = {vs, vs->gen()};
+        }
+        if (vert_ids) {
+          wgpu_buffer_free(vert_ids);
         }
         if (getenv("WGPU_LOG_POINTS")) {
           fprintf(stderr,

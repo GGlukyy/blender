@@ -20,6 +20,12 @@ void WebGPUVertexBuffer::shadow_account()
   shadow_counted_ = n;
 }
 
+WebGPUVertexBuffer::WebGPUVertexBuffer()
+{
+  /* A buffer that is only filled by the GPU never gets another one (cache of the point expansion, addresses are reused). */
+  gen_ = webgpu_buffer_gen_next();
+}
+
 WebGPUVertexBuffer::~WebGPUVertexBuffer()
 {
   if (WebGPUContext *ctx = static_cast<WebGPUContext *>(Context::get())) {
@@ -107,9 +113,9 @@ void WebGPUVertexBuffer::ensure_buffer()
  * pass's submit) or force a full submit per update (pathological — BLF text
  * updates a VBO per run). A fresh buffer isolates the recorded draws: the pass
  * encoder holds refs to the old one. Requires the CPU shadow (full contents). */
-bool WebGPUVertexBuffer::cow_if_pass_open(WebGPUContext *ctx)
+bool WebGPUVertexBuffer::cow_if_pass_open(WebGPUContext *ctx, const bool full)
 {
-  if (!ctx->pass_open() || buffer_ == nullptr || data_ == nullptr) {
+  if (!ctx->pass_open() || buffer_ == nullptr || (data_ == nullptr && !full)) {
     return false;
   }
   WGPUBufferDescriptor desc = {};
@@ -142,28 +148,30 @@ void WebGPUVertexBuffer::upload_data()
   if (buffer_ && ctx && ctx->queue()) {
     flag &= ~GPU_VERTBUF_DATA_DIRTY;
     flag |= GPU_VERTBUF_DATA_UPLOADED;
+    if (usage_ == GPU_USAGE_STATIC && data_) {
+      /* Like GL. WGPU_VBO_KEEP=1 = the old way, for A/B. */
+      static const bool keep = getenv("WGPU_VBO_KEEP") != nullptr;
+      if (!keep) {
+        MEM_SAFE_DELETE(data_);
+        shadow_account();
+      }
+    }
   }
 }
 
 void WebGPUVertexBuffer::update_sub(uint start, uint len, const void *data)
 {
   gen_ = webgpu_buffer_gen_next();
-  if (!data_ && usage_ == GPU_USAGE_DEVICE_ONLY && start == 0 && len >= this->size_used_get() && len > 0) {
-    /* 5.3 fills DEVICE_ONLY vertex buffers with one full update_sub. Keep a CPU shadow of those: the
-     * point-sprite expansion (edit-mode vertex dots) de-indexes on the CPU and needs it. */
-    data_ = MEM_new_array_uninitialized<uchar>(this->size_alloc_get(), __func__);
-    shadow_account();
-  }
   if (data_) {
     memcpy(data_ + start, data, len);
   }
   ensure_buffer();
   WebGPUContext *ctx = WebGPUContext::get();
   if (buffer_ && ctx && ctx->queue()) {
-    if (cow_if_pass_open(ctx)) {
+    if (cow_if_pass_open(ctx, start == 0 && len >= this->size_used_get())) {
       /* Fresh buffer: upload the FULL shadow (it includes this sub-range). */
       wgpu_counted_write(
-          ctx->queue(), buffer_, 0, data_, (this->size_used_get() + 3) & ~size_t(3));
+          ctx->queue(), buffer_, 0, data_ ? data_ : data, (this->size_used_get() + 3) & ~size_t(3));
     }
     else {
       /* No shadow to rebuild from: preserve GL ordering the expensive way. */

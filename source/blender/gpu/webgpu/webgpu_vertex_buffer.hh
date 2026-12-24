@@ -33,6 +33,7 @@ class WebGPUVertexBuffer : public VertBuf {
   uint64_t gen_ = 0;
 
  public:
+  WebGPUVertexBuffer();
   ~WebGPUVertexBuffer() override;
 
   void bind_as_ssbo(uint binding) override;
@@ -77,8 +78,8 @@ class WebGPUVertexBuffer : public VertBuf {
  private:
   void ensure_buffer();
   size_t texel_bind_size() const;
-  /* Swap in a fresh WGPUBuffer when updating while a pass records (see impl). */
-  bool cow_if_pass_open(WebGPUContext *ctx);
+  /* Swap in a fresh WGPUBuffer when updating while a pass records (see impl). `full` = the caller writes everything. */
+  bool cow_if_pass_open(WebGPUContext *ctx, bool full = false);
 };
 
 }  // namespace blender::gpu
