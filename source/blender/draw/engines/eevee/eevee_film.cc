@@ -588,9 +588,9 @@ void Film::init(const int2 &extent, const rcti *output_rect)
     reset += value_accum_tx_.ensure_2d_array(float_format,
                                              (data_.value_len > 0) ? data_.extent : int2(1),
                                              (data_.value_len > 0) ? data_.value_len : 1);
-    /* Divided by two as two cryptomatte samples fit in pixel (RG, BA). */
+    /* Divided by two as two cryptomatte samples fit in pixel (RG, BA). Four R32F layers each, see above. */
     int cryptomatte_array_len = cryptomatte_layer_len_get() *
-                                divide_ceil_u(data_.cryptomatte_samples_len, 2u);
+                                divide_ceil_u(data_.cryptomatte_samples_len, 2u) * 4;
     reset += cryptomatte_tx_.ensure_2d_array(cryptomatte_format,
                                              (cryptomatte_array_len > 0) ? data_.extent : int2(1),
                                              (cryptomatte_array_len > 0) ? cryptomatte_array_len :
@@ -1124,12 +1124,20 @@ void Film::write_viewport_compositor_passes()
        * all cases for now. */
       const char *pass_name = pass_names[pass_offset].c_str();
       draw::TextureFromPool &output_pass_texture = DRW_viewport_pass_texture_get(pass_name);
-      output_pass_texture.acquire_2d(this->display_extent, GPU_texture_format(pass_texture));
+      const bool is_cryptomatte = Film::pass_storage_type(pass_type) == PASS_STORAGE_CRYPTOMATTE;
+      output_pass_texture.acquire_2d(this->display_extent,
+                                     is_cryptomatte ? gpu::TextureFormat::SFLOAT_32_32_32_32 :
+                                                      GPU_texture_format(pass_texture));
 
       PassSimple write_pass_ps = {"Film.WriteViewportCompositorPass"};
       const eShaderType write_shader_type = get_write_pass_shader_type(pass_type);
       write_pass_ps.shader_set(inst_.shaders.static_shader_get(write_shader_type));
       write_pass_ps.push_constant("offset", data_.offset);
+      if (is_cryptomatte) {
+        /* The four R32F layers of the pass. */
+        write_pass_ps.push_constant("first_layer", int(pass_id_get(pass_type) + pass_offset) * 4);
+        pass_texture = cryptomatte_tx_;
+      }
       write_pass_ps.bind_texture("input_tx", pass_texture);
       write_pass_ps.bind_image("output_img", output_pass_texture);
       write_pass_ps.barrier(GPU_BARRIER_TEXTURE_FETCH);

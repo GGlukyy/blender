@@ -1458,11 +1458,11 @@ struct ConvertDepth {
 };
 
 /* Value passes are stored in a slice of a 2D texture array with a format of
- * SFLOAT_16. */
+ * SFLOAT_32 (web: see Film::sync, 16 bit upstream). */
 struct ConvertValue {
   [[push_constant]] const int2 offset;
   [[sampler(0)]] sampler2DArray input_tx;
-  [[image(0, write, SFLOAT_16)]] image2D output_img;
+  [[image(0, write, SFLOAT_32)]] image2D output_img;
 };
 
 /* Color passes are stored in a slice of a 2D texture array with a format of
@@ -1477,6 +1477,8 @@ struct ConvertColor {
  * SFLOAT_32_32_32_32. */
 struct ConvertCryptomatte {
   [[push_constant]] const int2 offset;
+  /* Stored as four R32F layers, see Cryptomatte in eevee_cryptomatte.bsl.hh. */
+  [[push_constant]] const int first_layer;
   [[sampler(0)]] sampler2DArray input_tx;
   [[image(0, write, SFLOAT_32_32_32_32)]] image2D output_img;
 };
@@ -1510,11 +1512,31 @@ void pass_convert([[resource_table]] ResourceT &srt,
   }
 }
 
+[[compute, local_size(FILM_GROUP_SIZE, FILM_GROUP_SIZE)]]
+void pass_convert_cryptomatte([[resource_table]] ConvertCryptomatte &srt,
+                              [[global_invocation_id]] const uint3 global_id)
+{
+  int2 texel = int2(global_id.xy);
+  if (any(greaterThan(texel, imageSize(srt.output_img) - int2(1)))) {
+    return;
+  }
+  int2 input_bounds = textureSize(srt.input_tx, 0).xy - int2(1);
+  if (any(lessThan(texel, srt.offset)) || any(greaterThan(texel, srt.offset + input_bounds))) {
+    imageStoreFast(srt.output_img, texel, float4(0.0f));
+    return;
+  }
+  int2 co = texel - srt.offset;
+  float4 color = float4(texelFetch(srt.input_tx, int3(co, srt.first_layer), 0).r,
+                        texelFetch(srt.input_tx, int3(co, srt.first_layer + 1), 0).r,
+                        texelFetch(srt.input_tx, int3(co, srt.first_layer + 2), 0).r,
+                        texelFetch(srt.input_tx, int3(co, srt.first_layer + 3), 0).r);
+  imageStoreFast(srt.output_img, texel, color);
+}
+
 template void pass_convert<ConvertCombined, false>(ConvertCombined &, const uint3);
 template void pass_convert<ConvertDepth, false>(ConvertDepth &, const uint3);
 template void pass_convert<ConvertValue, true>(ConvertValue &, const uint3);
 template void pass_convert<ConvertColor, true>(ConvertColor &, const uint3);
-template void pass_convert<ConvertCryptomatte, true>(ConvertCryptomatte &, const uint3);
 
 }  // namespace eevee::film
 
@@ -1545,5 +1567,4 @@ PipelineCompute eevee_film_pass_convert_value(
     eevee::film::pass_convert<eevee::film::ConvertValue, true>);
 PipelineCompute eevee_film_pass_convert_color(
     eevee::film::pass_convert<eevee::film::ConvertColor, true>);
-PipelineCompute eevee_film_pass_convert_cryptomatte(
-    eevee::film::pass_convert<eevee::film::ConvertCryptomatte, true>);
+PipelineCompute eevee_film_pass_convert_cryptomatte(eevee::film::pass_convert_cryptomatte);
