@@ -378,6 +378,13 @@ float2 uneven_capsule_intersection(float2 p0, float2 p1, float2 p2, float r1, fl
   return t;
 }
 
+/* NaN and infinity become 0. WebGPU defines the conversion of them as the largest integers: the loop over the dots of the
+ * segment hung the GPU. */
+int point_i_to_int(float i)
+{
+  return (abs(i) < 1e6f) ? int(i) : 0;
+}
+
 int2 get_bounds(float2 p0, float4 p1, float4 p2)
 {
   uint placement_mode = gp_interp_flat.mat_flag & GP_DOTS_PLACEMENT_MODE;
@@ -385,8 +392,8 @@ int2 get_bounds(float2 p0, float4 p1, float4 p2)
     return int2(0, 1);
   }
 
-  int min_lower = int(ceil(local_t_to_point_i(0.0f, p1, p2)));
-  int max_upper = int(ceil(local_t_to_point_i(1.0f, p1, p2)));
+  int min_lower = point_i_to_int(ceil(local_t_to_point_i(0.0f, p1, p2)));
+  int max_upper = point_i_to_int(ceil(local_t_to_point_i(1.0f, p1, p2)));
 
   if (!(p1.z > 0.0f && p2.z > 0.0f)) {
     return int2(min_lower, max_upper);
@@ -415,8 +422,8 @@ int2 get_bounds(float2 p0, float4 p1, float4 p2)
   float t_min = screen_t_to_local_t(saturate(ts.x), p1.z, p2.z);
   float t_max = screen_t_to_local_t(saturate(ts.y), p1.z, p2.z);
 
-  int lower = int(floor(local_t_to_point_i(t_min, p1, p2)));
-  int upper = int(ceil(local_t_to_point_i(t_max, p1, p2))) + 1;
+  int lower = point_i_to_int(floor(local_t_to_point_i(t_min, p1, p2)));
+  int upper = point_i_to_int(ceil(local_t_to_point_i(t_max, p1, p2))) + 1;
 
   lower = max(min_lower, lower);
   upper = min(max_upper, upper);
