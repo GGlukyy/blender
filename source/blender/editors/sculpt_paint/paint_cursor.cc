@@ -211,6 +211,20 @@ static void load_tex_task_cb_ex(void *__restrict userdata,
   }
 }
 
+#ifdef __EMSCRIPTEN__
+/* The WebGPU backend cannot swizzle texture views (GPU_texture_swizzle_set is a no-op), so the
+ * R8 mask textures sampled as "rrrr" would read as opaque (black square around the cursor).
+ * Use RGBA8 with the mask replicated into every channel instead. */
+static uchar *expand_r_to_rgba(const uchar *src, int size)
+{
+  uchar *dst = MEM_new_array_uninitialized<uchar>(size_t(size) * size * 4, "expand_rgba");
+  for (int i = 0; i < size * size; i++) {
+    dst[i * 4 + 0] = dst[i * 4 + 1] = dst[i * 4 + 2] = dst[i * 4 + 3] = src[i];
+  }
+  return dst;
+}
+#endif
+
 static int load_tex(Paint *paint, Brush *br, ViewContext *vc, float zoom, bool col, bool primary)
 {
   bool init;
@@ -304,9 +318,21 @@ static int load_tex(Paint *paint, Brush *br, ViewContext *vc, float zoom, bool c
       BKE_image_pool_free(pool);
     }
 
+#ifdef __EMSCRIPTEN__
+    /* H11, like load_tex_cursor(): no texture swizzle in WebGPU. */
+    if (!col) {
+      uchar *expanded = expand_r_to_rgba(buffer, size);
+      MEM_delete(buffer);
+      buffer = expanded;
+    }
+#endif
     if (!target->overlay_texture) {
+#ifdef __EMSCRIPTEN__
+      gpu::TextureFormat format = gpu::TextureFormat::UNORM_8_8_8_8;
+#else
       gpu::TextureFormat format = col ? gpu::TextureFormat::UNORM_8_8_8_8 :
                                         gpu::TextureFormat::UNORM_8;
+#endif
       eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT;
       target->overlay_texture = GPU_texture_create_2d(
           "paint_cursor_overlay", size, size, 1, format, usage, nullptr);
@@ -365,20 +391,6 @@ static void load_tex_cursor_task_cb(void *__restrict userdata,
     }
   }
 }
-
-#ifdef __EMSCRIPTEN__
-/* The WebGPU backend cannot swizzle texture views (GPU_texture_swizzle_set is a no-op), so the
- * R8 mask textures sampled as "rrrr" would read as opaque (black square around the cursor).
- * Use RGBA8 with the mask replicated into every channel instead. */
-static uchar *expand_r_to_rgba(const uchar *src, int size)
-{
-  uchar *dst = MEM_new_array_uninitialized<uchar>(size_t(size) * size * 4, "expand_rgba");
-  for (int i = 0; i < size * size; i++) {
-    dst[i * 4 + 0] = dst[i * 4 + 1] = dst[i * 4 + 2] = dst[i * 4 + 3] = src[i];
-  }
-  return dst;
-}
-#endif
 
 static int load_tex_cursor(Paint *paint, Brush *br, float zoom)
 {
