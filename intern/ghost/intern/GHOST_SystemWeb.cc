@@ -441,9 +441,25 @@ bool GHOST_SystemWeb::handleMouse(int event_type, const EmscriptenMouseEvent *e)
     cursor_y_ = int32_t(e->targetY * web_dpr());
   }
 
-  modifiers_.set(GHOST_kModifierKeyLeftShift, e->shiftKey);
-  modifiers_.set(GHOST_kModifierKeyLeftControl, e->ctrlKey || e->metaKey); /* Cmd + click = Ctrl + click */
-  modifiers_.set(GHOST_kModifierKeyLeftAlt, e->altKey);
+  if (event_type != EMSCRIPTEN_EVENT_MOUSEMOVE) {
+    /* The modifiers belong to this click: a difference to the keys sent so far (Cmd + click, flags of synthetic touch
+     * events, a key up lost with the focus) goes into the queue right before it. Blender must not ask for the live
+     * state when it reads the click, the key may be up again by then (see wm_window.cc). */
+    const struct {
+      GHOST_TModifierKey mod;
+      GHOST_TKey key;
+      bool down;
+    } states[] = {{GHOST_kModifierKeyLeftShift, GHOST_kKeyLeftShift, bool(e->shiftKey)},
+                  {GHOST_kModifierKeyLeftControl, GHOST_kKeyLeftControl, e->ctrlKey || e->metaKey},
+                  {GHOST_kModifierKeyLeftAlt, GHOST_kKeyLeftAlt, bool(e->altKey)}};
+    for (const auto &state : states) {
+      if (modifiers_.get(state.mod) != state.down) {
+        modifiers_.set(state.mod, state.down);
+        pushEvent(std::make_unique<GHOST_EventKey>(
+            t, state.down ? GHOST_kEventKeyDown : GHOST_kEventKeyUp, window_, state.key, false));
+      }
+    }
+  }
 
   switch (event_type) {
     case EMSCRIPTEN_EVENT_MOUSEMOVE:
