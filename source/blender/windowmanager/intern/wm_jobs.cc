@@ -158,7 +158,21 @@ struct wmJob {
    * data that the main thread might modify at the same time.
    */
   TicketMutex *main_thread_mutex;
+
+#ifdef __EMSCRIPTEN__
+  /* See WM_jobs_web_step_callback(). */
+  bool (*web_step)(void *, wmJobWorkerStatus *);
+  bool web_in_step;
+#endif
 };
+
+#ifdef __EMSCRIPTEN__
+/** A job that is stepped by the main loop and is not done yet. */
+static bool wm_job_web_stepping(const wmJob *wm_job)
+{
+  return wm_job->running && wm_job->web_step && !wm_job->ready;
+}
+#endif
 
 /* Main thread locking. */
 
@@ -301,7 +315,12 @@ static void wm_jobs_update_progress_bars(wmWindowManager *wm)
   float jobs_progress = 0;
 
   for (wmJob &wm_job : wm->runtime->jobs) {
-    if (wm_job.threads.first() && !wm_job.ready) {
+#ifdef __EMSCRIPTEN__
+    const bool is_active = wm_job_web_stepping(&wm_job);
+#else
+    const bool is_active = wm_job.threads.first() && !wm_job.ready;
+#endif
+    if (is_active) {
       if (wm_job.flag & WM_JOB_PROGRESS) {
         /* Accumulate global progress for running jobs. */
         jobs_progress++;
@@ -432,6 +451,13 @@ void WM_jobs_callbacks_ex(wmJob *wm_job,
   wm_job->canceled = canceled;
 }
 
+#ifdef __EMSCRIPTEN__
+void WM_jobs_web_step_callback(wmJob *wm_job, bool (*web_step)(void *, wmJobWorkerStatus *))
+{
+  wm_job->web_step = web_step;
+}
+#endif
+
 static void wm_jobs_reports_update(wmWindowManager *wm, wmJob *wm_job)
 {
   WM_reports_from_reports_move(wm, wm_job->worker_status.reports);
@@ -545,10 +571,18 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
          * GPU call. Blocking the tab for the job's duration is the acceptable
          * trade-off. The ready flag hands completion to the normal timer
          * machinery (wm_jobs_timer → wm_job_end). */
-        fprintf(stderr, "WM_JOB sync start '%s'\n", wm_job->name);
+        fprintf(stderr, "WM_JOB %s start '%s'\n", wm_job->web_step ? "stepped" : "sync", wm_job->name);
         fflush(stderr);
-        do_job_thread(wm_job);
-        fprintf(stderr, "WM_JOB sync done '%s'\n", wm_job->name);
+        /* The job may wait for the main thread (WM_job_main_thread_lock_acquire), that is itself here. */
+        WM_job_main_thread_lock_release(wm_job);
+        if (wm_job->web_step) {
+          wm_job->startjob(wm_job->run_customdata, &wm_job->worker_status);
+        }
+        else {
+          do_job_thread(wm_job);
+        }
+        WM_job_main_thread_lock_acquire(wm_job);
+        fprintf(stderr, "WM_JOB %s '%s'\n", wm_job->web_step ? "stepped by the main loop" : "sync done", wm_job->name);
         fflush(stderr);
 #else
         BLI_threadpool_init(&wm_job->threads, do_job_thread, 1);
@@ -618,6 +652,14 @@ static void wm_jobs_kill_job(wmWindowManager *wm, wmJob *wm_job)
     wm_job->worker_status.stop = true;
 
     WM_job_main_thread_lock_release(wm_job);
+#ifdef __EMSCRIPTEN__
+    /* Like joining the thread: the job sees `stop` and closes its files. */
+    while (wm_job_web_stepping(wm_job) && !wm_job->web_in_step) {
+      wm_job->web_in_step = true;
+      wm_job->ready = wm_job->web_step(wm_job->run_customdata, &wm_job->worker_status);
+      wm_job->web_in_step = false;
+    }
+#endif
     BLI_threadpool_end(&wm_job->threads);
     WM_job_main_thread_lock_acquire(wm_job);
     wm_job_end(wm, wm_job);
@@ -745,7 +787,11 @@ void wm_jobs_timer(wmWindowManager *wm, wmTimer *wt)
 
   if (wm_job) {
     /* Running threads. */
+#ifdef __EMSCRIPTEN__
+    if (wm_job_web_stepping(wm_job)) {
+#else
     if (wm_job->threads.first()) {
+#endif
       /* Let threads get temporary lock over main thread if needed. */
       wm_job_main_thread_yield(wm_job);
 
@@ -770,6 +816,25 @@ void wm_jobs_timer(wmWindowManager *wm, wmTimer *wt)
   /* Update progress bars in windows. */
   wm_jobs_update_progress_bars(wm);
 }
+
+#ifdef __EMSCRIPTEN__
+void wm_jobs_web_step(const bContext *C)
+{
+  wmWindowManager *wm = CTX_wm_manager(C);
+  for (wmJob &job : wm->runtime->jobs) {
+    if (!wm_job_web_stepping(&job) || job.web_in_step) {
+      continue;
+    }
+    job.web_in_step = true;
+    WM_job_main_thread_lock_release(&job);
+    const bool done = job.web_step(job.run_customdata, &job.worker_status);
+    WM_job_main_thread_lock_acquire(&job);
+    job.web_in_step = false;
+    job.ready = done;
+    return; /* The list may have changed. */
+  }
+}
+#endif
 
 void wm_jobs_handle_finished(const bContext *C)
 {

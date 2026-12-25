@@ -1291,6 +1291,30 @@ static wmOperatorStatus screen_opengl_render_modal(bContext *C,
   return (event->type == EVT_ESCKEY) ? OPERATOR_RUNNING_MODAL : OPERATOR_PASS_THROUGH;
 }
 
+#ifdef __EMSCRIPTEN__
+static void opengl_render_web_startjob(void * /*customdata*/, wmJobWorkerStatus * /*worker_status*/) {}
+
+/* The loop body of opengl_render_startjob(). */
+static bool opengl_render_web_step(void *customdata, wmJobWorkerStatus *worker_status)
+{
+  OGLRender *oglrender = static_cast<OGLRender *>(customdata);
+  Scene *scene = oglrender->scene;
+  if (worker_status->stop || G.is_break) {
+    oglrender->pool_ok = false;
+    return true;
+  }
+  const ScenePlaybackRange playback_range = BKE_scene_get_playback_range(scene);
+  bool finished = false;
+  BKE_blender_project_read_callback(oglrender->bmain, [&](const bke::BlenderProject *project) {
+    finished = !screen_opengl_render_anim_step(project, oglrender);
+  });
+  worker_status->progress = float(scene->r.cfra - playback_range.start_frame + 1) /
+                            float(playback_range.end_frame - playback_range.start_frame + 1);
+  worker_status->do_update = true;
+  return finished;
+}
+#endif
+
 static void opengl_render_startjob(void *customdata, wmJobWorkerStatus *worker_status)
 {
   OGLRender *oglrender = static_cast<OGLRender *>(customdata);
@@ -1373,7 +1397,13 @@ static wmOperatorStatus screen_opengl_render_invoke(bContext *C,
 
     WM_jobs_customdata_set(wm_job, oglrender, opengl_render_freejob);
     WM_jobs_timer(wm_job, 0.01f, NC_SCENE | ND_RENDER_RESULT, 0);
+#ifdef __EMSCRIPTEN__
+    UNUSED_VARS(opengl_render_startjob);
+    WM_jobs_callbacks(wm_job, opengl_render_web_startjob, nullptr, nullptr, nullptr);
+    WM_jobs_web_step_callback(wm_job, opengl_render_web_step);
+#else
     WM_jobs_callbacks(wm_job, opengl_render_startjob, nullptr, nullptr, nullptr);
+#endif
     WM_jobs_start(CTX_wm_manager(C), wm_job);
   }
 

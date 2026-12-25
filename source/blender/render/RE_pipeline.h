@@ -385,6 +385,18 @@ void RE_RenderAnim(struct Render *re,
                    int sfra,
                    int efra,
                    int tfra);
+#ifdef __EMSCRIPTEN__
+/** #RE_RenderAnim in steps: start returns a handle, every step renders one frame, true = finished (the handle is gone). */
+void *RE_web_render_anim_start(Render *re,
+                               Main *bmain,
+                               Scene *scene,
+                               ViewLayer *single_layer,
+                               Object *camera_override,
+                               int sfra,
+                               int efra,
+                               int tfra);
+bool RE_web_render_anim_step(void *anim);
+#endif
 #ifdef WITH_FREESTYLE
 void RE_RenderFreestyleStrokes(struct Render *re,
                                struct Main *bmain,

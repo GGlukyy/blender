@@ -96,6 +96,9 @@ struct RenderJob : public RenderJobBase {
   bool interface_locked;
   int frame_start;
   int frame_end;
+#ifdef __EMSCRIPTEN__
+  void *web_anim;
+#endif
 };
 
 /* ****************************** render invoking ***************** */
@@ -167,7 +170,12 @@ static void get_render_operator_frame_range(wmOperator *render_operator,
 }
 
 #ifdef __EMSCRIPTEN__
-/* Web: GPU film pixels arrive asynchronously (no synchronous readback), so a blocking
+namespace gpu {
+bool wgpu_sync_readback_available(); /* webgpu_context.cc */
+}
+/* Only for browsers where the synchronous readback through a canvas does not work, else a render job (render_web_job_step)
+ * and scripts use RE_RenderAnim() like on desktop.
+ * Web: GPU film pixels arrive asynchronously (no synchronous readback), so a blocking
  * RE_RenderAnim() loop would write every frame before its pixels exist. Instead one frame is
  * rendered per ED_render_web_anim_tick() (called from the main loop) once the previous frame's
  * deferred file write has finished. Image sequences only (movie formats keep the old path). */
@@ -190,7 +198,7 @@ static struct {
 
 static bool web_anim_wanted(Scene *scene, const bool is_animation)
 {
-  return is_animation && !RE_seq_render_active(scene, &scene->r);
+  return is_animation && !RE_seq_render_active(scene, &scene->r) && !gpu::wgpu_sync_readback_available();
 }
 
 static bool web_anim_start(Main *bmain,
@@ -241,7 +249,11 @@ void ED_render_web_anim_tick(bContext *C)
   Main *bmain = CTX_data_main(C);
   Scene *scene = g_web_anim.scene;
   if (g_web_anim.bmain != bmain || BLI_findindex(&bmain->scenes, scene) < 0) {
+    /* Undo or another file. The render data of a removed scene is freed with it. */
     g_web_anim.active = false;
+    if (g_web_anim.is_movie && BLI_findindex(&bmain->scenes, scene) >= 0) {
+      RE_web_movie_end(RE_NewSceneRender(scene));
+    }
     return;
   }
   if (RE_web_write_busy()) {
@@ -703,6 +715,20 @@ static void render_startjob(void *rjv, wmJobWorkerStatus *worker_status)
 
   RE_SetReports(rj->re, rj->reports);
 
+#ifdef __EMSCRIPTEN__
+  if (rj->anim) {
+    rj->web_anim = RE_web_render_anim_start(rj->re,
+                                            rj->main,
+                                            rj->scene,
+                                            rj->single_layer,
+                                            rj->camera_override,
+                                            rj->frame_start,
+                                            rj->frame_end,
+                                            rj->scene->r.frame_step);
+    return;
+  }
+#endif
+
   if (rj->anim) {
     RE_RenderAnim(rj->re,
                   rj->main,
@@ -726,6 +752,21 @@ static void render_startjob(void *rjv, wmJobWorkerStatus *worker_status)
 
   RE_SetReports(rj->re, nullptr);
 }
+
+#ifdef __EMSCRIPTEN__
+static bool render_web_job_step(void *rjv, wmJobWorkerStatus *worker_status)
+{
+  RenderJob *rj = static_cast<RenderJob *>(rjv);
+  if (!RE_web_render_anim_step(rj->web_anim)) {
+    worker_status->progress = float(rj->scene->r.cfra - rj->frame_start + 1) / float(rj->frame_end - rj->frame_start + 1);
+    worker_status->do_update = true;
+    return false;
+  }
+  rj->web_anim = nullptr;
+  RE_SetReports(rj->re, nullptr);
+  return true;
+}
+#endif
 
 static void render_image_restore_scene_and_layer(RenderJob *rj)
 {
@@ -1113,6 +1154,11 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
   WM_jobs_customdata_set(wm_job, rj, render_freejob);
   WM_jobs_timer(wm_job, 0.2, NC_SCENE | ND_RENDER_RESULT, 0);
   WM_jobs_callbacks(wm_job, render_startjob, nullptr, nullptr, render_endjob);
+#ifdef __EMSCRIPTEN__
+  if (is_animation) {
+    WM_jobs_web_step_callback(wm_job, render_web_job_step);
+  }
+#endif
 
   if (RNA_struct_property_is_set(op->ptr, "layer")) {
     WM_jobs_delay_start(wm_job, 0.2);

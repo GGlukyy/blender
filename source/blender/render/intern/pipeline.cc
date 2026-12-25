@@ -6,6 +6,9 @@
  * \ingroup render
  */
 
+#ifdef __EMSCRIPTEN__
+#  include <coroutine>
+#endif
 #include <fmt/format.h>
 
 #include <cerrno>
@@ -2653,6 +2656,43 @@ static void touch_file(const char *filepath)
   }
 }
 
+#ifdef __EMSCRIPTEN__
+/* No render thread on the web: the loop below is a coroutine that stops after every frame, so the main loop can go on
+ * (RE_web_render_anim_step) or render all at once (RE_RenderAnim, scripts). */
+struct RenderAnimWeb {
+  struct promise_type {
+    RenderAnimWeb get_return_object()
+    {
+      return {std::coroutine_handle<promise_type>::from_promise(*this)};
+    }
+    std::suspend_always initial_suspend() noexcept
+    {
+      return {};
+    }
+    std::suspend_always final_suspend() noexcept
+    {
+      return {};
+    }
+    void return_void() {}
+    void unhandled_exception()
+    {
+      std::terminate();
+    }
+  };
+  std::coroutine_handle<promise_type> handle;
+};
+#  define RENDER_ANIM_RETURN co_return
+
+static RenderAnimWeb render_anim_coroutine(Render *re,
+                                           Main *bmain,
+                                           Scene *scene,
+                                           ViewLayer *single_layer,
+                                           Object *camera_override,
+                                           int sfra,
+                                           int efra,
+                                           int tfra)
+#else
+#  define RENDER_ANIM_RETURN return
 void RE_RenderAnim(Render *re,
                    Main *bmain,
                    Scene *scene,
@@ -2661,6 +2701,7 @@ void RE_RenderAnim(Render *re,
                    int sfra,
                    int efra,
                    int tfra)
+#endif
 {
   if (sfra == efra) {
     CLOG_INFO(&LOG, "Rendering single frame");
@@ -2680,7 +2721,7 @@ void RE_RenderAnim(Render *re,
 
   /* do not fully call for each frame, it initializes & pops output window */
   if (!render_init_from_main(re, &rd, bmain, scene, single_layer, camera_override, false, true)) {
-    return;
+    RENDER_ANIM_RETURN;
   }
 
   RenderEngineType *re_type = RE_engines_find(re->r.engine);
@@ -2735,7 +2776,16 @@ void RE_RenderAnim(Render *re,
       re_movie_free_all(re);
       BKE_image_format_free(&image_format);
       render_pipeline_free(re);
-      return;
+#ifdef __EMSCRIPTEN__
+      fprintf(stderr, "WGPU_FILM anim stepper: cannot open movie writer\n"); /* main.js shows a bar. */
+      fflush(stderr);
+      if (re->reports && !BKE_reports_contain(re->reports, RPT_ERROR)) {
+        BKE_report(re->reports,
+                   RPT_ERROR,
+                   "Cannot write a video with these settings, choose an image format (PNG) or other video settings");
+      }
+#endif
+      RENDER_ANIM_RETURN;
     }
   }
 
@@ -2876,6 +2926,14 @@ void RE_RenderAnim(Render *re,
     do_render_full_pipeline(re);
     totrendered++;
 
+#ifdef __EMSCRIPTEN__
+    if (gpu::wgpu_film_capture_pending()) {
+      /* The synchronous readback failed: do not write empty frames. */
+      BKE_report(re->reports, RPT_ERROR, "The rendered frame could not be read from the GPU");
+      G.is_break = true;
+    }
+#endif
+
     const bool should_write = !(re->flag & R_SKIP_WRITE);
     bool is_written = false;
     if (re->display->test_break() == 0) {
@@ -2929,6 +2987,15 @@ void RE_RenderAnim(Render *re,
       }
       break;
     }
+
+#ifdef __EMSCRIPTEN__
+    co_await std::suspend_always{};
+    /* Esc, undo, another file: end here instead of after one more frame. */
+    if (re->display->test_break()) {
+      G.is_break = true;
+      break;
+    }
+#endif
   }
 
   /* end movie */
@@ -2956,6 +3023,45 @@ void RE_RenderAnim(Render *re,
   /* UGLY WARNING */
   G.is_rendering = false;
 }
+
+#ifdef __EMSCRIPTEN__
+void *RE_web_render_anim_start(Render *re,
+                               Main *bmain,
+                               Scene *scene,
+                               ViewLayer *single_layer,
+                               Object *camera_override,
+                               int sfra,
+                               int efra,
+                               int tfra)
+{
+  return render_anim_coroutine(re, bmain, scene, single_layer, camera_override, sfra, efra, tfra).handle.address();
+}
+
+bool RE_web_render_anim_step(void *anim)
+{
+  auto handle = std::coroutine_handle<RenderAnimWeb::promise_type>::from_address(anim);
+  handle.resume();
+  if (!handle.done()) {
+    return false;
+  }
+  handle.destroy();
+  return true;
+}
+
+void RE_RenderAnim(Render *re,
+                   Main *bmain,
+                   Scene *scene,
+                   ViewLayer *single_layer,
+                   Object *camera_override,
+                   int sfra,
+                   int efra,
+                   int tfra)
+{
+  void *anim = RE_web_render_anim_start(re, bmain, scene, single_layer, camera_override, sfra, efra, tfra);
+  while (!RE_web_render_anim_step(anim)) {
+  }
+}
+#endif
 
 void RE_PreviewRender(Render *re, Main *bmain, Scene *sce)
 {

@@ -866,6 +866,7 @@ static void wm_main_step(void *arg)
   g_web_main_steps++;
   wm_step_apply_film_result(C);
   ED_render_web_anim_tick(C);
+  wm_jobs_web_step(C);
   wm_web_poll_pending_file_open(C);
   /* Get events from ghost, handle window events, add to window queues. */
   wm_window_events_process(C);

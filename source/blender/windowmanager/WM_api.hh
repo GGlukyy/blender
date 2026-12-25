@@ -2105,6 +2105,14 @@ void WM_jobs_callbacks_ex(wmJob *wm_job,
                           void (*endjob)(void *),
                           void (*completed)(void *),
                           void (*canceled)(void *));
+#ifdef __EMSCRIPTEN__
+/**
+ * Jobs run on the main thread there and block it until they are done. With this callback `startjob` only prepares, the main
+ * loop calls \a web_step once per iteration until it returns true. When the job gets killed it is called until it is done,
+ * with `stop` set. Set before #WM_jobs_start.
+ */
+void WM_jobs_web_step_callback(wmJob *wm_job, bool (*web_step)(void *, wmJobWorkerStatus *));
+#endif
 
 /**
  * Register the given \a wm_job and try to start it immediately.
