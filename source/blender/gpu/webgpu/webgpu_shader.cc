@@ -1380,7 +1380,7 @@ static void parse_wgsl_bindings(const std::string &wgsl,
       for (const char *pre : {"wgpu_tbf_", "wgpu_tbv_", "wgpu_tbi_", "wgpu_tbu_"}) {
         if (b.res_name.compare(0, 9, pre) == 0) {
           b.texel_buffer = true;
-          b.texel_bytes = (pre[7] == 'v') ? 0 : (pre[7] == 'f') ? 16 : 4;
+          b.texel_bytes = (pre[7] == 'v' || pre[7] == 'u') ? 0 : (pre[7] == 'f') ? 16 : 4;
           b.res_name.erase(0, 9);
           break;
         }
@@ -2574,6 +2574,14 @@ static void promote_texel_buffers(std::string &src)
         continue;
       }
       const std::string ks = std::to_string(k);
+      if (globals[k].kind == 'u') {
+        const std::string tb = "wgpu_tb_" + ks + "[o";
+        decl += "  if (h == " + ks + ") { uint n = uint(wgpu_tb_" + ks +
+                ".length()); uint s = (n & 3u) == 0u ? 4u : (n & 3u); uint o = uint(i) * s;\n    if (i < 0 || o + s > n) { return " + zero +
+                "; }\n    return uvec4(" + tb + "], s > 1u ? " + tb + " + 1u] : 0u, s > 2u ? " + tb + " + 2u] : 0u, s > 3u ? " + tb +
+                " + 3u] : 1u); }\n";
+        continue;
+      }
       if (globals[k].kind == 'v') {
         const std::string tb = "uintBitsToFloat(wgpu_tb_" + ks + "[o";
         decl += "  if (h == " + ks + ") { uint n = uint(wgpu_tb_" + ks +
@@ -2592,7 +2600,7 @@ static void promote_texel_buffers(std::string &src)
   dispatcher("uvec4", 'u', "uvec4(", ", 0u, 0u, 1u)", "uvec4(0u)");
   decl += "int wgpu_tbsize(int h) {\n";
   for (size_t k = 0; k < globals.size(); k++) {
-    if (globals[k].kind == 'v') {
+    if (ELEM(globals[k].kind, 'v', 'u')) {
       decl += "  if (h == " + std::to_string(k) + ") { int n = int(wgpu_tb_" + std::to_string(k) + ".length()); return (n & 3) == 0 ? n / 4 : n / (n & 3); }\n";
       continue;
     }

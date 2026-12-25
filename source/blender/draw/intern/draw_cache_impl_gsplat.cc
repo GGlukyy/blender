@@ -362,7 +362,8 @@ void GSplatEvalCache::ensure_compute_buffers(PointCloud &pointcloud)
   static const GPUVertFormat ellipse_format = gpu::GenericVertexFormat<uint2>::format();
   static const GPUVertFormat radiance_format = [&]() {
     GPUVertFormat format{};
-    GPU_vertformat_attr_add(&format, "radiance_comp_tx", gpu::VertAttrType::SFLOAT_16_16_16_16);
+    /* Web: not half floats, see draw_gsplat.bsl.hh. */
+    GPU_vertformat_attr_add(&format, "radiance_comp_tx", gpu::VertAttrType::SFLOAT_32_32_32_32);
     return format;
   }();
   static const GPUUsageType buffer_usage_flag = GPU_USAGE_STATIC | GPU_USAGE_DEVICE_ONLY |

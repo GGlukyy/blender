@@ -75,7 +75,8 @@ struct Resources {
   [[storage(0, read)]] const uint4 (&shape_data)[];
   [[storage(1, read)]] const uint4 (&radiance_data)[];
   [[storage(2, write)]] uint2 (&ellipses_comp)[];
-  [[storage(3, write)]] uint2 (&radiance_comp)[];
+  /* Web: full floats instead of packed half floats (uint2). A texel buffer has no format in WebGPU, they would be read as float2. */
+  [[storage(3, write)]] float4 (&radiance_comp)[];
 
   [[push_constant]] const float2 viewport_size;
   [[push_constant]] const int resource_id;
@@ -280,8 +281,7 @@ template float3 eval_radiance<4>(Gaussian,
       radiance.rgb = eval_radiance<4>(gs, obj, view, srt);
     }
 
-    /* Radiance is packed to fp16. */
-    srt.radiance_comp[gs_index] = uint2(packHalf2x16(radiance.xy), packHalf2x16(radiance.zw));
+    srt.radiance_comp[gs_index] = radiance;
   }
 }
 
