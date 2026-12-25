@@ -4407,6 +4407,18 @@ static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op)
   if (!g_web_has_fsaccess && !is_save_as && !RNA_struct_property_is_set(op->ptr, "filepath")) {
     const char *cur = BKE_main_blendfile_path(bmain);
     if (STRPREFIX(cur, "/tmp/websave/") || STRPREFIX(cur, "/uploads/") || STRPREFIX(cur, "/mnt/")) {
+      /* Painted images: ask before the path of the memory copy is set, the dialog would keep it and the session would
+       * go on under that path. */
+      if (wm_show_save_modified_images_dialog(bmain, op)) {
+        wm_operator_save_modified_images_dialog(C, op, [](bContext *C, void *user_data) {
+          WM_operator_name_call_with_properties(C,
+                                                "WM_OT_save_mainfile",
+                                                wm::OpCallContext::InvokeDefault,
+                                                static_cast<IDProperty *>(user_data),
+                                                nullptr);
+        });
+        return OPERATOR_INTERFACE;
+      }
       return wm_web_save_download(C, op);
     }
   }
