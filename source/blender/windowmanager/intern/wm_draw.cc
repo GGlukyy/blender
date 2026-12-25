@@ -1601,10 +1601,15 @@ uint8_t *WM_window_pixels_read(bContext *C, wmWindow *win, int r_size[2])
  * drops it when the task yields): redraw + swap the window now, then read in the same task. */
 static void wm_web_canvas_redraw(bContext *C, wmWindow *win)
 {
+  /* Drawing clears them, the operator that asked still needs them (see wm_draw_window_onscreen()). */
+  ScrArea *restore_area = CTX_wm_area(C);
+  ARegion *restore_region = CTX_wm_region(C);
   wm_window_make_drawable(CTX_wm_manager(C), win);
   wm_window_swap_buffer_acquire(win);
   wm_draw_window(C, win);
   wm_window_swap_buffer_release(win);
+  CTX_wm_area_set(C, restore_area);
+  CTX_wm_region_set(C, restore_region);
 }
 
 /* Whole window (screenshot, asset preview capture): RGBA8 rows bottom-up like the GL read. */
