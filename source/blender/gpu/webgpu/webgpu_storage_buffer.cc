@@ -253,12 +253,14 @@ void WebGPUStorageBuf::read(void *data)
       }
       return;
     }
+    /* Mapping needs JSPI: after the first failure do not copy and submit for nothing at every redraw (shadow statistics). */
+    static bool s_map_works = true;
     const size_t asz = (size_in_bytes_ + 3) & ~size_t(3);
     if (read_staging_ != nullptr && read_staging_size_ != asz) {
       wgpu_buffer_free(read_staging_);
       read_staging_ = nullptr;
     }
-    if (read_staging_ == nullptr) {
+    if (read_staging_ == nullptr && s_map_works) {
       WGPUBufferDescriptor bd = {};
       bd.label = {"ssbo_read_staging", WGPU_STRLEN};
       bd.size = asz;
@@ -283,6 +285,7 @@ void WebGPUStorageBuf::read(void *data)
         }
       }
       /* Failed map: state unknown, never reuse. */
+      s_map_works = false;
       wgpu_buffer_free(st);
       read_staging_ = nullptr;
     }

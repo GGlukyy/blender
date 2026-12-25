@@ -509,7 +509,7 @@ bool WebGPUContext::render_pipeline_request(const uint64_t key, WebGPUShader *sh
       {
         rq->id.first->render_pipeline_put(rq->id.second, rq->uid, p);
       }
-      else if (status == WGPUCreatePipelineAsyncStatus_ValidationError && async_request_alive(rq)) {
+      else if (ELEM(status, WGPUCreatePipelineAsyncStatus_ValidationError, WGPUCreatePipelineAsyncStatus_InternalError) && async_request_alive(rq)) {
         rq->id.first->render_pipelines_[rq->id.second] = {nullptr, rq->uid, true};
       }
       else if (p) {
@@ -536,7 +536,7 @@ bool WebGPUContext::compute_pipeline_request(const uint64_t key, WebGPUShader *s
       {
         rq->id.first->compute_pipeline_put(rq->id.second, rq->uid, p);
       }
-      else if (status == WGPUCreatePipelineAsyncStatus_ValidationError && async_request_alive(rq)) {
+      else if (ELEM(status, WGPUCreatePipelineAsyncStatus_ValidationError, WGPUCreatePipelineAsyncStatus_InternalError) && async_request_alive(rq)) {
         rq->id.first->compute_pipelines_[rq->id.second] = {nullptr, rq->uid, true};
       }
       else if (p) {
@@ -573,7 +573,8 @@ void WebGPUContext::drop_bad_pipelines()
     return;
   }
   s_seen = count;
-  auto drop = [](auto &pipelines, auto release) {
+  bool dropped = false;
+  auto drop = [&](auto &pipelines, auto release) {
     for (auto &item : pipelines) {
       if (item.second.pipeline && EM_ASM_INT({ return WebGPU.getJsObject($0).__bad ? 1 : 0; }, item.second.pipeline)) {
         fprintf(stderr, "WGPU_PIPE_BAD pipeline rejected, its draws are skipped from now on\n");
@@ -581,6 +582,7 @@ void WebGPUContext::drop_bad_pipelines()
         release(item.second.pipeline);
         item.second.pipeline = nullptr;
         item.second.failed = true;
+        dropped = true;
         g_async_skipped = true; /* The frames so far were incomplete: EEVEE starts again. */
       }
     }
@@ -588,6 +590,10 @@ void WebGPUContext::drop_bad_pipelines()
   for (WebGPUContext *ctx : g_all_contexts) {
     drop(ctx->render_pipelines_, wgpuRenderPipelineRelease);
     drop(ctx->compute_pipelines_, wgpuComputePipelineRelease);
+  }
+  if (dropped) {
+    /* Groups made from the layout of a rejected pipeline are invalid too, their key does not know the pipeline. */
+    clear_bind_group_cache_all_contexts();
   }
 #endif
 }
@@ -1020,7 +1026,7 @@ void WebGPUContext::flush_encoder()
   encoder_ = nullptr;
   /* H8: contexts that never present (DRW/preview) otherwise keep every full arena chunk forever
    * (~1 MB/s in Sculpt). Everything recorded so far is submitted, so the arena can restart. */
-  if (!uni_arena_retired_.empty()) {
+  if (!uni_arena_retired_.empty() && uni_arena_hold_ == 0) {
     uniform_arena_reset();
   }
   /* After encoder_ is cleared (this context no longer records) — and only destroy while no OTHER
@@ -3629,6 +3635,32 @@ static bool wgpu_read_canvas_sync(
   return wgpu_canvas_read_js(int(intptr_t(dev)), int(intptr_t(tex)), x, y, w, h, layer, mip, r_rgba) != 0;
 }
 
+bool wgpu_sync_readback_available()
+{
+  static const bool off = getenv("WGPU_CANVAS_READ_OFF") != nullptr;
+  WebGPUContext *ctx = WebGPUContext::get();
+  if (off || ctx == nullptr || ctx->device() == nullptr) {
+    return false;
+  }
+  static int s_ok = -1;
+  if (s_ok < 0) {
+    wgpu_canvas_read_init_js();
+    WGPUTextureDescriptor td = {};
+    td.size = {1, 1, 1};
+    td.mipLevelCount = td.sampleCount = 1;
+    td.dimension = WGPUTextureDimension_2D;
+    td.format = WGPUTextureFormat_RGBA8Unorm;
+    td.usage = WGPUTextureUsage_CopySrc;
+    WGPUTexture tex = wgpuDeviceCreateTexture(ctx->device(), &td);
+    float px[4];
+    s_ok = tex != nullptr && wgpu_read_canvas_sync(ctx->device(), tex, 0, 0, 1, 1, 0, 0, px);
+    if (tex) {
+      wgpuTextureDestroy(tex);
+      wgpuTextureRelease(tex);
+    }
+  }
+  return s_ok == 1;
+}
 
 /* #StorageBuf::read inside of a #wgpu_canvas_read_scope (light probe bake). Elsewhere the callers get what the CPU wrote. */
 bool wgpu_canvas_read_buffer(WGPUDevice dev, WGPUBuffer buf, const size_t size, void *dst)
@@ -3638,6 +3670,50 @@ bool wgpu_canvas_read_buffer(WGPUDevice dev, WGPUBuffer buf, const size_t size, 
   }
   wgpu_canvas_read_init_js();
   return wgpu_canvas_read_buffer_js(int(intptr_t(dev)), int(intptr_t(buf)), double(size), dst) != 0;
+}
+
+/* Depth as float, rows bottom-up like the GL read. */
+bool WebGPUContext::read_depth_sync(WGPUTexture tex, const int w, const int h, const int layer, const int mip, float *r_data)
+{
+  if (device_ == nullptr || tex == nullptr || w <= 0 || h <= 0 || !wgpu_sync_readback_available()) {
+    return false;
+  }
+  const uint32_t bpr = align256(uint32_t(w) * 4u);
+  const uint64_t size = uint64_t(bpr) * uint32_t(h);
+  WGPUBufferDescriptor bd = {};
+  bd.label = {"depth_read", WGPU_STRLEN};
+  bd.size = size;
+  bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+  WGPUBuffer buf = wgpuDeviceCreateBuffer(device_, &bd);
+  if (buf == nullptr) {
+    return false;
+  }
+  render_pass_end();
+  WGPUCommandEncoder enc = ensure_encoder();
+  bool ok = false;
+  if (enc != nullptr) {
+    WGPUTexelCopyTextureInfo src = {};
+    src.texture = tex;
+    src.aspect = WGPUTextureAspect_DepthOnly;
+    src.mipLevel = uint32_t(std::max(mip, 0));
+    src.origin = {0, 0, uint32_t(std::max(layer, 0))};
+    WGPUTexelCopyBufferInfo dst = {};
+    dst.buffer = buf;
+    dst.layout.bytesPerRow = bpr;
+    dst.layout.rowsPerImage = uint32_t(h);
+    WGPUExtent3D ext = {uint32_t(w), uint32_t(h), 1};
+    wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &ext);
+    flush_encoder();
+    std::vector<uint8_t> raw(size);
+    if (wgpu_canvas_read_buffer_js(int(intptr_t(device_)), int(intptr_t(buf)), double(size), raw.data()) != 0) {
+      for (int y = 0; y < h; y++) {
+        std::memcpy(r_data + size_t(y) * w, raw.data() + size_t(y) * bpr, size_t(w) * sizeof(float));
+      }
+      ok = true;
+    }
+  }
+  wgpu_buffer_free(buf);
+  return ok;
 }
 
 bool WebGPUContext::read_color_sync(WGPUTexture tex,

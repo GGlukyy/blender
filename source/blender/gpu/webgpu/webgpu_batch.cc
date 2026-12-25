@@ -1384,9 +1384,6 @@ void WebGPUBatch::record_draw(int vertex_first,
   /* Build the bind group BEFORE opening the render pass: bind-group assembly
      triggers lazy buffer uploads (push constants, dirty UBOs) whose GL-ordering
      guard flushes any open pass (see flush_if_pass_open). */
-  BindDynOffsets dyn;
-  WGPUBindGroup bg = ctx->build_bind_group(shader, bindings, pipeline, nullptr, &dyn);
-
   WGPUBuffer ibuf = nullptr;
   if (elem_() != nullptr) {
     /* Fetch (and lazily upload) the index buffer before the pass opens too. */
@@ -1395,6 +1392,10 @@ void WebGPUBatch::record_draw(int vertex_first,
       static_cast<WebGPUIndexBuf *>(elem_())->drop_shadow(); /* G3 step 3 */
     }
   }
+
+  BindDynOffsets dyn;
+  WebGPUContext::UniformArenaHold arena_hold(ctx);
+  WGPUBindGroup bg = ctx->build_bind_group(shader, bindings, pipeline, nullptr, &dyn);
 
   /* DEBUG BISECT: dump the cube's index buffer bytes (mapped from JS). */
   {
@@ -2142,6 +2143,7 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
 
   /* Bind group BEFORE opening the pass (lazy uploads must not land mid-pass). */
   BindDynOffsets dyn;
+  WebGPUContext::UniformArenaHold arena_hold(ctx);
   WGPUBindGroup bg = ctx->build_bind_group(shader, bindings, pipeline, nullptr, &dyn);
   if (bg == nullptr && !bindings.empty()) {
     return;

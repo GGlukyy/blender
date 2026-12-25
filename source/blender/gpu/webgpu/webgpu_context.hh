@@ -462,6 +462,7 @@ class WebGPUContext : public Context {
                        void *r_data,
                        int layer = 0,
                        int mip = 0);
+  bool read_depth_sync(WGPUTexture tex, int w, int h, int layer, int mip, float *r_data);
   bool read_color_sync(WGPUTexture tex,
                        WGPUTextureFormat fmt,
                        int x,
@@ -528,8 +529,26 @@ class WebGPUContext : public Context {
   /* Full chunks stay valid until the epoch ends: shaders cache their push-constant slice (and the
    * chunk handle) per epoch, so a chunk may only be destroyed at uniform_arena_reset(). */
   std::vector<WGPUBuffer> uni_arena_retired_;
+  int uni_arena_hold_ = 0;
 
  public:
+  /* Alive from build_bind_group() until the draw is recorded: a flush in between (lazy uploads, snapshots) must not
+   * restart the arena, the draw would read the push constants of a later draw or a destroyed chunk. */
+  void uniform_arena_hold(const int delta)
+  {
+    uni_arena_hold_ += delta;
+  }
+  struct UniformArenaHold {
+    WebGPUContext *ctx;
+    UniformArenaHold(WebGPUContext *ctx) : ctx(ctx)
+    {
+      ctx->uniform_arena_hold(1);
+    }
+    ~UniformArenaHold()
+    {
+      ctx->uniform_arena_hold(-1);
+    }
+  };
   /* 1x1 dummy storage view of an exact format/dimension, for bindings whose
    * bound texture format mismatches the shader's declared image format. */
   WGPUTextureView dummy_storage_view(WGPUTextureFormat format,
@@ -830,5 +849,7 @@ uint64_t webgpu_buffer_gen_next();
 void wgpu_depth_snapshot_note_written(const WebGPUTexture *tex);
 void wgpu_depth_snapshot_forget(const WebGPUTexture *tex);
 bool wgpu_depth_snapshot_read(const WebGPUTexture *tex, const int area[4], float *r_data);
+/* The browser can read WebGPU canvases synchronously, so F12 has its pixels when the render function returns. */
+bool wgpu_sync_readback_available();
 
 }  // namespace blender::gpu

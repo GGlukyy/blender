@@ -1188,8 +1188,8 @@ void WebGPUTexture::read(int mip, eGPUDataFormat format, void *dst)
   if (ctx == nullptr || texture_ == nullptr || dst == nullptr) {
     return;
   }
-  /* Channel count of the destination matches the texture's component count. */
-  const int channels = webgpu_format_channels(wgpu_format_);
+  /* The caller allocated Texture::read_size_get(): 3 components for RGB formats (stored as RGBA), 4 bytes for packed ones. */
+  const int channels = std::min(to_component_len(format_), webgpu_format_channels(wgpu_format_));
   int extent[3] = {1, 1, 1};
   this->mip_size_get(mip, extent);
   const int width = std::max(extent[0], 1), height = std::max(extent[1], 1);
@@ -1199,7 +1199,27 @@ void WebGPUTexture::read(int mip, eGPUDataFormat format, void *dst)
                      (type_ & GPU_TEXTURE_CUBE)                          ? std::max(d_, 6) :
                      (type_ & (GPU_TEXTURE_3D | GPU_TEXTURE_ARRAY)) ? std::max(extent[2], 1) :
                                                                            1;
-  const size_t slice_bytes = size_t(width) * size_t(height) * channels * webgpu_data_format_bytes(format);
+  const size_t slice_bytes = size_t(width) * size_t(height) * to_bytesize(format_, format);
+  if (ELEM(wgpu_format_, WGPUTextureFormat_Depth16Unorm, WGPUTextureFormat_Depth32Float, WGPUTextureFormat_Depth32FloatStencil8)) {
+    /* Depth picking of whole viewports (Grease Pencil on surfaces, Shift+T, particle brushes). 1 = nothing there. */
+    for (int z = 0; z < slices; z++) {
+      void *slice = static_cast<uint8_t *>(dst) + slice_bytes * z;
+      if (format == GPU_DATA_FLOAT &&
+          (wgpu_format_ == WGPUTextureFormat_Depth16Unorm ||
+           !ctx->read_depth_sync(texture_, width, height, view_layer_ + z, view_mip_ + mip, static_cast<float *>(slice))))
+      {
+        std::fill_n(static_cast<float *>(slice), size_t(width) * size_t(height), 1.0f);
+      }
+      else if (format != GPU_DATA_FLOAT) {
+        std::memset(slice, 0, slice_bytes);
+      }
+    }
+    return;
+  }
+  if (ELEM(format, GPU_DATA_10_11_11_REV, GPU_DATA_2_10_10_10_REV, GPU_DATA_UINT_24_8_DEPRECATED)) {
+    std::memset(dst, 0, slice_bytes * slices);
+    return;
+  }
   for (int z = 0; z < slices; z++) {
     if (!ctx->read_color_sync(texture_,
                               wgpu_format_,

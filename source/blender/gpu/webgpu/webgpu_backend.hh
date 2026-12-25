@@ -316,10 +316,12 @@ class WebGPUBackend : public GPUBackend {
     ctx->render_pass_end();
     step("build_bind_group");
     BindDynOffsets dyn;
+    ctx->uniform_arena_hold(1);
     WGPUBindGroup bg = ctx->build_bind_group(sh, sh->compute_bindings(), nullptr, pipe, &dyn);
     step("bind_group_built");
     WGPUCommandEncoder enc = ctx->ensure_encoder();
     if (enc == nullptr) {
+      ctx->uniform_arena_hold(-1);
       return;
     }
     WGPUComputePassEncoder cpass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
@@ -346,6 +348,7 @@ class WebGPUBackend : public GPUBackend {
     step("pass_end");
     wgpuComputePassEncoderEnd(cpass);
     wgpuComputePassEncoderRelease(cpass);
+    ctx->uniform_arena_hold(-1);
     if (bg) {
       wgpuBindGroupRelease(bg);
     }
@@ -691,9 +694,11 @@ class WebGPUBackend : public GPUBackend {
     }
     ctx->render_pass_end();
     BindDynOffsets dyn;
+    ctx->uniform_arena_hold(1);
     WGPUBindGroup bg = ctx->build_bind_group(sh, sh->compute_bindings(), nullptr, pipe, &dyn);
     WGPUCommandEncoder enc = ctx->ensure_encoder();
     if (enc == nullptr) {
+      ctx->uniform_arena_hold(-1);
       return;
     }
     WGPUComputePassEncoder cpass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
@@ -704,6 +709,7 @@ class WebGPUBackend : public GPUBackend {
     }
     wgpuComputePassEncoderEnd(cpass);
     wgpuComputePassEncoderRelease(cpass);
+    ctx->uniform_arena_hold(-1);
     if (bg) {
       wgpuBindGroupRelease(bg);
     }
