@@ -1512,6 +1512,7 @@ uint32_t g_depth_serial = 0;
 bool g_depth_timer_armed = false;
 double g_depth_dirty_ms = 0.0;
 constexpr double DEPTH_IDLE_MS = 120.0;
+bool g_depth_sync_ok = false; /* The last #read_depth_area_sync worked: no need for snapshots. */
 /* Readback buffers are kept for reuse (same size) instead of created+destroyed per snapshot:
  * WebKit does not return destroyed buffer memory promptly (iPad crash, H5). */
 std::vector<std::pair<uint64_t, WGPUBuffer>> g_depth_free_bufs;
@@ -1585,7 +1586,7 @@ void WebGPUContext::depth_snapshot_tick()
       any = true;
     }
   }
-  if (!any) {
+  if (!any || g_depth_sync_ok) {
     return;
   }
   g_depth_dirty_ms = emscripten_get_now();
@@ -3724,6 +3725,70 @@ bool WebGPUContext::read_depth_sync(WGPUTexture tex, const int w, const int h, c
   }
   wgpu_buffer_free(buf);
   return ok;
+}
+
+/* A small area of the viewport depth, rows bottom-up, 1 outside of the texture. WebGPU copies a depth texture only as a
+ * whole: that copy stays on the GPU (one buffer, kept: WebKit is slow to return the memory), only the area goes through the canvas. */
+bool WebGPUContext::read_depth_area_sync(const WebGPUTexture *tex, const int area[4], float *r_data)
+{
+  static struct {
+    WGPUBuffer buf = nullptr;
+    WGPUDevice dev = nullptr;
+    uint64_t size = 0;
+  } full;
+  g_depth_sync_ok = false;
+  const int w = tex->width_get(), h = tex->height_get();
+  const int x0 = std::clamp(area[0], 0, w), x1 = std::clamp(area[0] + area[2], x0, w);
+  const int y0 = std::clamp(area[1], 0, h), y1 = std::clamp(area[1] + area[3], y0, h);
+  if (device_ == nullptr || tex->wgpu_texture() == nullptr || x0 == x1 || y0 == y1 ||
+      !ELEM(tex->wgpu_format(), WGPUTextureFormat_Depth32Float, WGPUTextureFormat_Depth32FloatStencil8) ||
+      !wgpu_sync_readback_available())
+  {
+    return false;
+  }
+  const uint32_t bpr = align256(uint32_t(w) * 4u);
+  const uint64_t size = uint64_t(bpr) * uint32_t(h), row = uint64_t(x1 - x0) * 4u;
+  WGPUBufferDescriptor bd = {};
+  if (full.buf == nullptr || full.dev != device_ || full.size < size) {
+    wgpu_buffer_free(full.buf);
+    bd.label = {"depth_read", WGPU_STRLEN};
+    bd.size = size;
+    bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+    full.buf = wgpuDeviceCreateBuffer(device_, &bd);
+    full.dev = device_;
+    full.size = size;
+  }
+  bd.label = {"depth_read_area", WGPU_STRLEN};
+  bd.size = row * uint64_t(y1 - y0);
+  bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+  WGPUBuffer part = wgpuDeviceCreateBuffer(device_, &bd);
+  render_pass_end();
+  WGPUCommandEncoder enc = ensure_encoder();
+  if (full.buf != nullptr && part != nullptr && enc != nullptr) {
+    WGPUTexelCopyTextureInfo src = {};
+    src.texture = tex->wgpu_texture();
+    src.aspect = WGPUTextureAspect_DepthOnly;
+    WGPUTexelCopyBufferInfo dst = {};
+    dst.buffer = full.buf;
+    dst.layout.bytesPerRow = bpr;
+    dst.layout.rowsPerImage = uint32_t(h);
+    WGPUExtent3D ext = {uint32_t(w), uint32_t(h), 1};
+    wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &ext);
+    for (int y = y0; y < y1; y++) {
+      wgpuCommandEncoderCopyBufferToBuffer(enc, full.buf, uint64_t(y) * bpr + uint64_t(x0) * 4u, part, row * uint64_t(y - y0), row);
+    }
+    flush_encoder();
+    std::vector<float> depth(size_t(x1 - x0) * size_t(y1 - y0));
+    if (wgpu_canvas_read_buffer_js(int(intptr_t(device_)), int(intptr_t(part)), double(bd.size), depth.data()) != 0) {
+      std::fill_n(r_data, size_t(area[2]) * size_t(area[3]), 1.0f);
+      for (int y = y0; y < y1; y++) {
+        std::memcpy(r_data + size_t(y - area[1]) * area[2] + (x0 - area[0]), depth.data() + size_t(y - y0) * (x1 - x0), row);
+      }
+      g_depth_sync_ok = true;
+    }
+  }
+  wgpu_buffer_free(part);
+  return g_depth_sync_ok;
 }
 
 bool WebGPUContext::read_color_sync(WGPUTexture tex,

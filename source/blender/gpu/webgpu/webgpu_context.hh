@@ -472,6 +472,7 @@ class WebGPUContext : public Context {
                        int layer = 0,
                        int mip = 0);
   bool read_depth_sync(WGPUTexture tex, int w, int h, int layer, int mip, float *r_data);
+  bool read_depth_area_sync(const WebGPUTexture *tex, const int area[4], float *r_data);
   bool read_color_sync(WGPUTexture tex,
                        WGPUTextureFormat fmt,
                        int x,

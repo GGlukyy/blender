@@ -475,15 +475,19 @@ void WebGPUFrameBuffer::read(GPUFrameBufferBits planes,
 
   if (planes & GPU_DEPTH_BIT) {
     /* View3D depth picks (3D cursor, auto-depth) read via a temporary "&depth_read_fb"
-     * framebuffer on the viewport depth texture: serve them from the async CPU snapshot. */
+     * framebuffer on the viewport depth texture: through a canvas, or (browser without canvas
+     * reads) from the async CPU snapshot. The snapshot is only there once the view stood still
+     * for a moment, and it is the depth of the last redraw (bones, wires, "In Front"), not of
+     * the pick's own depth pass. */
     if (format == GPU_DATA_FLOAT && depth_tex() != nullptr &&
         std::strcmp(name_get(), "&depth_read_fb") == 0)
     {
-      const bool hit = wgpu_depth_snapshot_read(
-          static_cast<const WebGPUTexture *>(depth_tex()), area, static_cast<float *>(r_data));
+      const WebGPUTexture *dt = static_cast<const WebGPUTexture *>(depth_tex());
+      const bool sync = ctx->read_depth_area_sync(dt, area, static_cast<float *>(r_data));
+      const bool hit = sync || wgpu_depth_snapshot_read(dt, area, static_cast<float *>(r_data));
       if (WGPU_ENV("WGPU_LOG_DEPTH")) {
-        fprintf(stderr, "WGPU_DEPTHREAD fb='%s' area=%d,%d %dx%d snapshot=%d\n", name_get(),
-                area[0], area[1], area[2], area[3], int(hit));
+        fprintf(stderr, "WGPU_DEPTHREAD fb='%s' area=%d,%d %dx%d sync=%d hit=%d\n", name_get(),
+                area[0], area[1], area[2], area[3], int(sync), int(hit));
         fflush(stderr);
       }
       if (hit) {
