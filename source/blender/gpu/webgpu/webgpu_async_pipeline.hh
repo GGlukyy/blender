@@ -35,6 +35,8 @@ uint64_t wgpu_shader_ready_stamp_global();
 
 /** Number of pipelines that compile now. */
 int wgpu_async_pipelines_pending();
+/** Materials that still wait in EEVEE's own queue, reported with every viewport sample (only for #blender_web_pipelines_pending). */
+void wgpu_queued_materials_set(int count);
 /** Draws skipped since the last call. */
 bool wgpu_async_skipped_take(bool &r_shadow);
 

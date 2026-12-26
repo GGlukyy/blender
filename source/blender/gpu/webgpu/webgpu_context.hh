@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +29,14 @@
 #include "webgpu_shader.hh"
 
 #include <emscripten/emscripten.h>
+
+/* Debug switches in the draw path. The environment does not change while Blender runs: every place asks once
+ * (getenv compares ~40 names, a draw call asked ten times). */
+#define WGPU_ENV(name) \
+  ([]() { \
+    static const char *const value = getenv(name); \
+    return value; \
+  }())
 
 /* Tells the page that a (possibly long) shader/pipeline compile starts (rate limited). */
 void wgpu_note_compile();

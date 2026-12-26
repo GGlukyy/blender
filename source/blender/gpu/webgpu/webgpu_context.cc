@@ -360,11 +360,21 @@ bool wgpu_async_pipelines_enabled()
 {
   return g_async_enabled;
 }
+static std::atomic<int> g_queued_materials = 0;
+static std::atomic<double> g_queued_materials_time = 0.0;
+void wgpu_queued_materials_set(const int count)
+{
+  g_queued_materials = count;
 #ifdef __EMSCRIPTEN__
-/* For the page and the tests (any thread). */
+  g_queued_materials_time = emscripten_get_now();
+#endif
+}
+#ifdef __EMSCRIPTEN__
+/* For the page and the tests (any thread). A viewport that no longer draws EEVEE reports nothing, its last count expires. */
 extern "C" EMSCRIPTEN_KEEPALIVE int blender_web_pipelines_pending()
 {
-  return g_async_count.load(std::memory_order_relaxed);
+  const bool recent = emscripten_get_now() - g_queued_materials_time.load() < 3000.0;
+  return g_async_count.load(std::memory_order_relaxed) + (recent ? g_queued_materials.load() : 0);
 }
 #endif
 int wgpu_async_pipelines_pending()
@@ -1686,7 +1696,7 @@ void WebGPUContext::depth_snapshot_capture()
             s.h = int(mc->h);
             s.valid = true;
             s.stale = s.redirty;
-            if (getenv("WGPU_LOG_DEPTH")) {
+            if (WGPU_ENV("WGPU_LOG_DEPTH")) {
               float mn = 1.0f;
               for (const float v : s.depth) {
                 mn = std::min(mn, v);
@@ -3803,7 +3813,7 @@ bool WebGPUContext::read_color_sync(WGPUTexture tex,
   }
   /* A raw SSBO debug capture must not be clobbered by the film readback. */
   static const bool ssbo_cap_on = getenv("WGPU_CAP_SSBO_SHADER") != nullptr ||
-                                  getenv("WGPU_CAP_STENCIL") != nullptr;
+                                  WGPU_ENV("WGPU_CAP_STENCIL") != nullptr;
   if (channels < 4 || g_capture_debug_world || wgpu_env_cap_gbuf() || ssbo_cap_on) {
     if (r_data) { std::memset(r_data, 0, size_t(w) * size_t(h) * size_t(std::max(channels, 1)) *
                               webgpu_data_format_bytes(dst_format)); }

@@ -65,7 +65,8 @@ Texture *WebGPUTexturePool::acquire_texture_impl(int3 extent,
        * like a fresh (spec-zeroed) allocation. Bisects read-before-write bugs
        * on pooled textures: pool assignment order varies run-to-run, so an
        * unwritten read inherits bistable content. */
-      if (getenv("WGPU_POOL_CLEAR")) {
+      static const bool pool_clear = getenv("WGPU_POOL_CLEAR") != nullptr;
+      if (pool_clear) {
         static_cast<WebGPUTexture *>(t)->clear(double4(0.0));
       }
       return t;

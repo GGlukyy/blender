@@ -423,8 +423,8 @@ WGPURenderPassEncoder WebGPUFrameBuffer::begin_render_pass(WGPUCommandEncoder en
   {
     static int s_rp_log = 0;
     /* ENV.WGPU_LOG_RP=1 lifts the startup-only cap (pass-structure debugging). */
-    if ((s_rp_log < 300 || getenv("WGPU_LOG_RP")) &&
-        (name_get()[0] != '&' || getenv("WGPU_LOG_RP"))) {
+    if ((s_rp_log < 300 || WGPU_ENV("WGPU_LOG_RP")) &&
+        (name_get()[0] != '&' || WGPU_ENV("WGPU_LOG_RP"))) {
       s_rp_log++;
       fprintf(stderr,
               "WGPU_RP '%s' colors=%d depth=%d dload=%d dclear=%.2f cload0=%d "
@@ -481,7 +481,7 @@ void WebGPUFrameBuffer::read(GPUFrameBufferBits planes,
     {
       const bool hit = wgpu_depth_snapshot_read(
           static_cast<const WebGPUTexture *>(depth_tex()), area, static_cast<float *>(r_data));
-      if (getenv("WGPU_LOG_DEPTH")) {
+      if (WGPU_ENV("WGPU_LOG_DEPTH")) {
         fprintf(stderr, "WGPU_DEPTHREAD fb='%s' area=%d,%d %dx%d snapshot=%d\n", name_get(),
                 area[0], area[1], area[2], area[3], int(hit));
         fflush(stderr);

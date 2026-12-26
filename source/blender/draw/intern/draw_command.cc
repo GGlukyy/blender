@@ -100,7 +100,8 @@ void ResourceBind::execute() const
     case ResourceBind::Type::StorageBuf:
       /* DEBUG: ENV.WGPU_LOG_BIND=1 — identify the exact SSBO bind preceding a
        * wasm OOB trap (last line before the crash names slot + pointers). */
-      if (getenv("WGPU_LOG_BIND")) {
+      static const bool log_bind = getenv("WGPU_LOG_BIND") != nullptr;
+      if (log_bind) {
         fprintf(stderr,
                 "WGPU_BINDCMD ssbo slot=%d ref=%d ptr=%p\n",
                 slot,

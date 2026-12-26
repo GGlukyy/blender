@@ -792,7 +792,7 @@ void WebGPUBatch::record_draw(int vertex_first,
       continue;
     }
     const GPUVertFormat &fmt = vbo->format;
-    if (getenv("WGPU_LOG_ATTRS") && strstr(shader->name_get().c_str(), "MATP") != nullptr) {
+    if (WGPU_ENV("WGPU_LOG_ATTRS") && strstr(shader->name_get().c_str(), "MATP") != nullptr) {
       fprintf(stderr, "WGPU_ATTR_VBO '%s' vbo%d:", shader->name_get().c_str(), vi);
       for (uint ai = 0; ai < fmt.attr_len; ai++) {
         for (uint ni = 0; ni < fmt.attrs[ai].name_len; ni++) {
@@ -861,7 +861,7 @@ void WebGPUBatch::record_draw(int vertex_first,
         wa.offset = 0;
         wa.shaderLocation = vin.location;
         pad.push_back(wa);
-        if (getenv("WGPU_LOG_ATTRS")) {
+        if (WGPU_ENV("WGPU_LOG_ATTRS")) {
           /* Which interface attr name owns this location? */
           const char *owner = "?";
           for (uint ii = 0; ii < iface->attr_len_; ii++) {
@@ -919,7 +919,7 @@ void WebGPUBatch::record_draw(int vertex_first,
                              shader->can_expand_points() && instance_count == 1 &&
                              elem_() == nullptr && indirect_buf == nullptr && vp_rect[2] > 0 &&
                              vp_rect[3] > 0;
-  if (topo == WGPUPrimitiveTopology_PointList && getenv("WGPU_LOG_POINTS")) {
+  if (topo == WGPUPrimitiveTopology_PointList && WGPU_ENV("WGPU_LOG_POINTS")) {
     fprintf(stderr,
             "WGPU_PTS batch '%s' expand=%d can=%d inst=%d elem=%d vp=%dx%d\n",
             shader->name_get().c_str(),
@@ -1098,7 +1098,7 @@ void WebGPUBatch::record_draw(int vertex_first,
         if (vert_ids) {
           wgpu_buffer_free(vert_ids);
         }
-        if (getenv("WGPU_LOG_POINTS")) {
+        if (WGPU_ENV("WGPU_LOG_POINTS")) {
           fprintf(stderr,
                   "WGPU_PTS %s expand '%s' points=%u of %u (first=%u base=%u)\n",
                   indirect_points ? "indirect" : "indexed",
@@ -1140,11 +1140,11 @@ void WebGPUBatch::record_draw(int vertex_first,
   /* DEBUG bisect: ENV.WGPU_TRANSP_NODEPTH=1 disables the depth test for
    * dual-source (forward transparent) draws — discriminates depth-rejection
    * bugs from blend/accumulation bugs. */
-  if (blend == GPU_BLEND_CUSTOM && getenv("WGPU_TRANSP_NODEPTH")) {
+  if (blend == GPU_BLEND_CUSTOM && WGPU_ENV("WGPU_TRANSP_NODEPTH")) {
     depth_test = GPU_DEPTH_ALWAYS;
   }
   /* DEBUG bisect: ENV.WGPU_GP_NODEPTH=1 disables the depth test of grease pencil strokes. */
-  if (getenv("WGPU_GP_NODEPTH") && strstr(shader->name_get().c_str(), "gpencil_geometry")) {
+  if (WGPU_ENV("WGPU_GP_NODEPTH") && strstr(shader->name_get().c_str(), "gpencil_geometry")) {
     depth_test = GPU_DEPTH_ALWAYS;
   }
   const GPUFaceCullTest cull = GPUFaceCullTest(gst.culling_test);
@@ -1152,7 +1152,7 @@ void WebGPUBatch::record_draw(int vertex_first,
   const WGPUStencilParams stencil = to_wgpu_stencil(gst, mst, depth_fmt);
   /* DEBUG: ENV.WGPU_LOG_DRAW=<fb-name substr> — draw sequence + depth/blend
    * state for every draw targeting matching framebuffers. */
-  if (const char *dpat = getenv("WGPU_LOG_DRAW")) {
+  if (const char *dpat = WGPU_ENV("WGPU_LOG_DRAW")) {
     if (fb != nullptr && strstr(fb->name_get(), dpat) != nullptr) {
       fprintf(stderr,
               "WGPU_DRAW fb='%s' sh='%s' v1st=%d vcnt=%d i1st=%d icnt=%d dtest=%d dwrite=%d blend=%d "
@@ -1170,7 +1170,7 @@ void WebGPUBatch::record_draw(int vertex_first,
       fflush(stderr);
     }
   }
-  if (getenv("WGPU_LOG_STENCIL") && GPUStencilTest(gst.stencil_test) != GPU_STENCIL_NONE) {
+  if (WGPU_ENV("WGPU_LOG_STENCIL") && GPUStencilTest(gst.stencil_test) != GPU_STENCIL_NONE) {
     fprintf(stderr,
             "WGPU_STENCIL '%s' test=%d op=%d ref=0x%02x cmp_mask=0x%02x wr_mask=0x%02x "
             "enabled=%d depth_fmt=%d\n",
@@ -1434,16 +1434,16 @@ void WebGPUBatch::record_draw(int vertex_first,
    * the texture bound at that unit when the named shader draws (deferred
    * readback; JS maps it via wgpu_capture_map). Must run BEFORE the pass opens
    * (read_color_sync submits). */
-  if (const char *cap_pat = getenv("WGPU_CAP_TEX_SHADER")) {
+  if (const char *cap_pat = WGPU_ENV("WGPU_CAP_TEX_SHADER")) {
     /* WGPU_CAP_TEX_SKIP=<n>: ignore the first n matching draws (capture a
      * later render's state). Each matching draw decrements. */
     static int s_cap_skip = getenv("WGPU_CAP_TEX_SKIP") ? atoi(getenv("WGPU_CAP_TEX_SKIP")) : 0;
     if (strstr(shader->name_get().c_str(), cap_pat) != nullptr && s_cap_skip-- <= 0) {
-      const char *us = getenv("WGPU_CAP_TEX_UNIT");
+      const char *us = WGPU_ENV("WGPU_CAP_TEX_UNIT");
       int unit = us ? atoi(us) : 0;
       /* WGPU_CAP_TEX_NAME resolves the flat WGSL unit via the interface (the
        * create-info slot number is NOT the bind-table index for samplers). */
-      if (const char *un = getenv("WGPU_CAP_TEX_NAME")) {
+      if (const char *un = WGPU_ENV("WGPU_CAP_TEX_NAME")) {
         const ShaderInput *si = iface->uniform_get(un);
         if (si == nullptr) {
           static int s_name_warn = 0;
@@ -1467,7 +1467,7 @@ void WebGPUBatch::record_draw(int vertex_first,
                 t->height_get(),
                 int(t->wgpu_format()));
         fflush(stderr);
-        const char *ls = getenv("WGPU_CAP_TEX_LAYER");
+        const char *ls = WGPU_ENV("WGPU_CAP_TEX_LAYER");
         ctx->read_color_sync(t->wgpu_texture(), t->wgpu_format(), 0, 0, t->width_get(),
                              t->height_get(), GPU_DATA_FLOAT, 4, nullptr, ls ? atoi(ls) : 0, 0);
       }
@@ -1476,7 +1476,7 @@ void WebGPUBatch::record_draw(int vertex_first,
 
   /* DEBUG: ENV.WGPU_CAP_STENCIL=<shader substr> captures the depth
    * attachment's STENCIL aspect right before that shader's first draw. */
-  if (const char *cap_pat = getenv("WGPU_CAP_STENCIL")) {
+  if (const char *cap_pat = WGPU_ENV("WGPU_CAP_STENCIL")) {
     static int s_st_cap = 0;
     if (s_st_cap == 0 && strstr(shader->name_get().c_str(), cap_pat) != nullptr) {
       Texture *dt = fb->depth_tex();
@@ -1498,15 +1498,15 @@ void WebGPUBatch::record_draw(int vertex_first,
   /* DEBUG: ENV.WGPU_CAP_SSBO_SHADER=<substr> + WGPU_CAP_SSBO_NAME=<ssbo name>
    * [+ WGPU_CAP_SSBO_BYTES=<n>] captures the named SSBO's GPU bytes when that
    * shader draws (raw-word deferred capture; JS maps via wgpu_capture_map). */
-  if (const char *cap_pat = getenv("WGPU_CAP_SSBO_SHADER")) {
+  if (const char *cap_pat = WGPU_ENV("WGPU_CAP_SSBO_SHADER")) {
     static int s_ssbo_cap = 0;
-    const char *nm = getenv("WGPU_CAP_SSBO_NAME");
+    const char *nm = WGPU_ENV("WGPU_CAP_SSBO_NAME");
     if (s_ssbo_cap == 0 && nm && strstr(shader->name_get().c_str(), cap_pat) != nullptr) {
       const ShaderInput *si = iface->ssbo_get(nm);
       WGPUBuffer sb = si ? ctx->ssbo_at(si->location) : nullptr;
       if (sb != nullptr) {
         s_ssbo_cap = 1;
-        const char *bs = getenv("WGPU_CAP_SSBO_BYTES");
+        const char *bs = WGPU_ENV("WGPU_CAP_SSBO_BYTES");
         size_t nbytes = bs ? size_t(atoi(bs)) : 256;
         nbytes = std::min(nbytes, size_t(wgpuBufferGetSize(sb)));
         fprintf(stderr,
@@ -1543,7 +1543,7 @@ void WebGPUBatch::record_draw(int vertex_first,
     /* This draw binds a buffer the open pass already used with different
      * writability (e.g. volume occupancy: prepass writes, material reads).
      * WebGPU usage scopes are per pass — split so both stay valid. */
-    if (getenv("WGPU_LOG_RP")) {
+    if (WGPU_ENV("WGPU_LOG_RP")) {
       fprintf(stderr, "WGPU_SPLIT conflict '%s'\n", shader->name_get().c_str());
       fflush(stderr);
     }
@@ -1561,7 +1561,7 @@ void WebGPUBatch::record_draw(int vertex_first,
   apply_viewport_scissor(pass, fb);
   if (stencil.enabled) {
     wgpuRenderPassEncoderSetStencilReference(pass, mst.stencil_reference);
-    if (getenv("WGPU_LOG_STENCIL")) {
+    if (WGPU_ENV("WGPU_LOG_STENCIL")) {
       fprintf(stderr,
               "WGPU_SREF '%s' ref=0x%02x test=%d spec=%llx\n",
               shader->name_get().c_str(),
@@ -1807,7 +1807,7 @@ void WebGPUBatch::record_draw(int vertex_first,
     extern bool wgpu_env_cap_gbuf();
     if (wgpu_env_cap_gbuf() && shname && strstr(shname, "deferred_light") != nullptr) {
       /* Bisect: capture the direct radiance output of the light eval. */
-      const char *img_name = getenv("WGPU_CAP_GBUF_IMG");
+      const char *img_name = WGPU_ENV("WGPU_CAP_GBUF_IMG");
       const ShaderInput *si = iface->uniform_get(img_name ? img_name : "direct_radiance_1_img");
       WebGPUTexture *nt = (si && si->binding >= 0) ? ctx->image_at(si->binding) : nullptr;
       if (nt != nullptr) {
@@ -1967,7 +1967,7 @@ void webgpu_immediate_draw(GPUPrimType prim_type,
   }
   const bool expand_points = (topo == WGPUPrimitiveTopology_PointList) &&
                              shader->can_expand_points() && vp_rect[2] > 0 && vp_rect[3] > 0;
-  if (topo == WGPUPrimitiveTopology_PointList && getenv("WGPU_LOG_POINTS")) {
+  if (topo == WGPUPrimitiveTopology_PointList && WGPU_ENV("WGPU_LOG_POINTS")) {
     fprintf(stderr,
             "WGPU_PTS imm '%s' expand=%d can=%d vp=%dx%d\n",
             shader->name_get().c_str(),

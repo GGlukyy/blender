@@ -309,7 +309,7 @@ class WebGPUBackend : public GPUBackend {
     /* Build the bind group BEFORE opening the compute pass: assembly can record
      * copies/uploads (snapshot_for_sampling, lazy uploads) that must land
      * outside any pass. Compute also cannot be recorded inside a render pass. */
-    if (getenv("WGPU_LOG_RP") && ctx->render_pass() != nullptr) {
+    if (WGPU_ENV("WGPU_LOG_RP") && ctx->render_pass() != nullptr) {
       fprintf(stderr, "WGPU_SPLIT compute '%s'\n", sh->name_get().c_str());
       fflush(stderr);
     }
@@ -415,7 +415,7 @@ class WebGPUBackend : public GPUBackend {
                   mc->tag, sum, nz, nonfinite, h16max);
           /* ENV.WGPU_DUMP_SSBO=<substr of tag>: hex-dump the first words to
            * locate WHICH field diverges between runs. */
-          const char *dump = getenv("WGPU_DUMP_SSBO");
+          const char *dump = WGPU_ENV("WGPU_DUMP_SSBO");
           if (dump && strstr(mc->tag, dump)) {
             const size_t n = std::min<size_t>(mc->size / 4, 128);
             for (size_t i = 0; i < n; i += 8) {
@@ -442,7 +442,7 @@ class WebGPUBackend : public GPUBackend {
   }
   static void debug_sum_ssbos(WebGPUContext *ctx, WebGPUShader *sh)
   {
-    const char *pat = getenv("WGPU_SUM_SHADER");
+    const char *pat = WGPU_ENV("WGPU_SUM_SHADER");
     const char *shader_name = sh->name_get().c_str();
     if (pat == nullptr || strstr(shader_name, pat) == nullptr) {
       return;
@@ -485,7 +485,7 @@ class WebGPUBackend : public GPUBackend {
                iface->input_name_get(si));
       debug_sum_async(ctx, tag, st, asz);
     }
-    if (getenv("WGPU_SUM_UBO")) {
+    if (WGPU_ENV("WGPU_SUM_UBO")) {
       /* Same as the SSBO capture but for the shader's declared UBOs — uniform
        * inputs (dof_buf, view matrices) are invisible to texture probes yet
        * fully determine per-pixel branches like DoF's focus classification. */
@@ -525,7 +525,7 @@ class WebGPUBackend : public GPUBackend {
         debug_sum_async(ctx, tag, st, asz);
       }
     }
-    if (getenv("WGPU_SUM_BOUND")) {
+    if (WGPU_ENV("WGPU_SUM_BOUND")) {
       /* Report THE SHADER'S declared texture bindings (raw bind-table slots
        * include stale leftovers from other shaders — the classic trap). */
       const ShaderInterface *bif = sh->interface;
@@ -558,15 +558,15 @@ class WebGPUBackend : public GPUBackend {
       }
       fflush(stderr);
     }
-    const char *tpat = getenv("WGPU_SUM_TEX");
-    const char *tfmt = getenv("WGPU_SUM_TEX_FMT"); /* Match by WGPUTextureFormat
+    const char *tpat = WGPU_ENV("WGPU_SUM_TEX");
+    const char *tfmt = WGPU_ENV("WGPU_SUM_TEX_FMT"); /* Match by WGPUTextureFormat
         int + depth>1 instead of name (DRW Texture members are often unnamed). */
     if (tpat || tfmt) {
       int tex_matches = 0;
       /* Dispatch-level sampling gate (was inside the loop, capping captures
        * to ONE texture per run). */
       static int s_tex_nth = 0;
-      const char *nth_env = getenv("WGPU_SUM_TEX_NTH");
+      const char *nth_env = WGPU_ENV("WGPU_SUM_TEX_NTH");
       const int nth = nth_env ? atoi(nth_env) : 8;
       const bool skip_this_dispatch = (s_tex_nth++ % std::max(nth, 1)) != 0;
       extern std::vector<WebGPUTexture *> g_wgpu_live_textures;
@@ -590,7 +590,7 @@ class WebGPUBackend : public GPUBackend {
         const uint32_t w = uint32_t(std::max(t->width_get(), 1));
         const uint32_t h = uint32_t(std::max(t->height_get(), 1));
         const uint32_t layers = uint32_t(std::max(t->depth_get(), 1));
-        const char *lay_env = getenv("WGPU_SUM_TEX_LAYERS");
+        const char *lay_env = WGPU_ENV("WGPU_SUM_TEX_LAYERS");
         const uint32_t max_layers = std::min<uint32_t>(layers, lay_env ? atoi(lay_env) : 4);
         extern uint32_t webgpu_format_bytes_per_pixel(WGPUTextureFormat f);
         const uint32_t bpp = webgpu_format_bytes_per_pixel(
@@ -635,7 +635,7 @@ class WebGPUBackend : public GPUBackend {
                    l);
           debug_sum_async(ctx, tag, st, size_t(lsz));
         }
-        const char *cap_env = getenv("WGPU_SUM_TEX_MAX");
+        const char *cap_env = WGPU_ENV("WGPU_SUM_TEX_MAX");
         if (++tex_matches >= (cap_env ? atoi(cap_env) : 8)) {
           break; /* Cap per-dispatch texture captures. */
         }

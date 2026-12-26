@@ -431,7 +431,7 @@ bool WebGPUTexture::init_internal()
   /* Label = Blender texture name: live GPU memory owners in memtop / browser tools. */
   desc.label = {name_.c_str(), WGPU_STRLEN};
   texture_ = wgpuDeviceCreateTexture(ctx->device(), &desc);
-  if (getenv("WGPU_LOG_TEXCREATE")) {
+  if (WGPU_ENV("WGPU_LOG_TEXCREATE")) {
     fprintf(stderr, "WGPU_TEXCREATE '%s' %ux%ux%u fmt=%d usage=0x%x mips=%u\n",
             name_.c_str(), desc.size.width, desc.size.height, desc.size.depthOrArrayLayers,
             int(desc.format), unsigned(desc.usage), desc.mipLevelCount);
@@ -707,7 +707,7 @@ void WebGPUTexture::update_sub(int mip,
    * change what an in-recording pass reads (same hazard as WriteBuffer). */
   ctx->flush_if_pass_open("tex");
 
-  if (getenv("WGPU_LOG_TEXUP")) {
+  if (WGPU_ENV("WGPU_LOG_TEXUP")) {
     fprintf(stderr,
             "WGPU_TEXUP '%s' tex=%dx%d up=%dx%dx%d off=%d,%d,%d mip=%d fmt=%d data_fmt=%d "
             "rowlen=%u\n",
@@ -920,7 +920,7 @@ void WebGPUTexture::update_sub(int mip,
     layout.rowsPerImage = 1;
   }
   const size_t byte_size = size_t(w) * bpp * h * d;
-  if (getenv("WGPU_UTILTX_SYNTH") && w == 64 && d == 20 && tmp != nullptr) {
+  if (WGPU_ENV("WGPU_UTILTX_SYNTH") && w == 64 && d == 20 && tmp != nullptr) {
     /* Synthetic layer pattern: layer l filled with l/100 (fp16). */
     uint16_t *th = static_cast<uint16_t *>(tmp);
     for (uint32_t l = 0; l < d; l++) {
@@ -932,7 +932,7 @@ void WebGPUTexture::update_sub(int mip,
     fprintf(stderr, "WGPU_UTILTX_SYNTH applied\n");
     fflush(stderr);
   }
-  if (getenv("WGPU_DUMP_UTILTX") && w == 64 && d == 20) {
+  if (WGPU_ENV("WGPU_DUMP_UTILTX") && w == 64 && d == 20) {
     const float *sf = static_cast<const float *>(data);
     const uint16_t *uh = static_cast<const uint16_t *>(upload);
     fprintf(stderr,
@@ -977,7 +977,7 @@ void WebGPUTexture::copy_to(Texture *dst_tex, IndexRange mip_levels)
   }
   /* Copies must not land inside an open pass, and must execute after any draws
    * already recorded into it. */
-  if (getenv("WGPU_LOG_RP") && ctx->render_pass() != nullptr) {
+  if (WGPU_ENV("WGPU_LOG_RP") && ctx->render_pass() != nullptr) {
     fprintf(stderr, "WGPU_SPLIT copy_to '%s'\n", name_.c_str());
     fflush(stderr);
   }
@@ -1034,7 +1034,7 @@ void WebGPUTexture::clear(const double4 data)
    * the whole command buffer at submit (dropping every valid draw recorded with
    * it). Route 3D clears through the upload path below. */
   if (!is_3d && (usage & WGPUTextureUsage_RenderAttachment)) {
-    if (getenv("WGPU_LOG_RP") && ctx->render_pass() != nullptr) {
+    if (WGPU_ENV("WGPU_LOG_RP") && ctx->render_pass() != nullptr) {
       fprintf(stderr, "WGPU_SPLIT tex_clear_rp '%s'\n", name_.c_str());
       fflush(stderr);
     }
