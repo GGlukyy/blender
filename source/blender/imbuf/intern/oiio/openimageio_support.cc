@@ -146,8 +146,16 @@ static ImBuf *load_pixels(
                            reinterpret_cast<uchar *>(ibuf->byte_data_for_write());
   void *ibuf_data = rect + ((stride_t(height) - 1) * ibuf_ystride);
 
-  bool ok = in->read_image(
-      0, 0, 0, channels, format, ibuf_data, ibuf_xstride, -ibuf_ystride, AutoStride);
+  bool ok = false;
+  /* A damaged file can ask for more memory than there is (always possible with the 32 bit address
+   * space of WebAssembly): the exception must not end Blender. */
+  try {
+    ok = in->read_image(
+        0, 0, 0, channels, format, ibuf_data, ibuf_xstride, -ibuf_ystride, AutoStride);
+  }
+  catch (const std::exception &exc) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO read exception: %s", exc.what());
+  }
   if (!ok) {
     CLOG_ERROR(&LOG_READ, "OpenImageIO read failed: %s", in->geterror().c_str());
 
@@ -298,7 +306,12 @@ bool imb_oiio_check(const uchar *mem, size_t mem_size, const char *file_format)
   /* This memory proxy must remain alive for the full duration of the read. */
   Filesystem::IOMemReader mem_reader(cspan<uchar>(mem, mem_size));
   unique_ptr<ImageInput> in = ImageInput::create(file_format);
-  return in && in->valid_file(&mem_reader);
+  try {
+    return in && in->valid_file(&mem_reader);
+  }
+  catch (const std::exception & /*exc*/) {
+    return false;
+  }
 }
 
 ImBuf *imb_oiio_read(const ReadContext &ctx,
@@ -308,12 +321,18 @@ ImBuf *imb_oiio_read(const ReadContext &ctx,
 {
   /* This memory proxy must remain alive for the full duration of the read. */
   Filesystem::IOMemReader mem_reader(cspan<uchar>(ctx.mem_start, ctx.mem_size));
-  unique_ptr<ImageInput> in = get_oiio_reader(ctx.file_format, config, mem_reader, r_newspec);
-  if (!in) {
+  try {
+    unique_ptr<ImageInput> in = get_oiio_reader(ctx.file_format, config, mem_reader, r_newspec);
+    if (!in) {
+      return nullptr;
+    }
+
+    return get_oiio_ibuf(in.get(), ctx, r_colorspace);
+  }
+  catch (const std::exception &exc) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO exception: %s", exc.what());
     return nullptr;
   }
-
-  return get_oiio_ibuf(in.get(), ctx, r_colorspace);
 }
 
 static void oiio_write_prepare(const ImageSpec &file_spec, ImageBuf &orig_buf, ImageBuf &final_buf)

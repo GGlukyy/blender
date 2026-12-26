@@ -171,3 +171,100 @@ loop:
 #endif
 
 }  // namespace blender
+
+#ifdef __EMSCRIPTEN__
+/* The `qsort` of musl (smooth sort) orders equal elements differently than the desktop builds, tools
+ * whose result depends on that (Loop to Region, Weighted Normal, packing of UV islands of the same
+ * size, ...) gave another result. This is the merge sort of GLIBC, comparison by comparison; it
+ * replaces the one of libc for the whole program. */
+
+#  include <cstring>
+
+namespace {
+
+struct MergeSort {
+  size_t size;
+  int (*cmp)(const void *, const void *);
+  char *tmp;
+
+  template<size_t ConstSize> void sort(char *base, const size_t num) const
+  {
+    if (num <= 1) {
+      return;
+    }
+    const size_t s = ConstSize ? ConstSize : this->size;
+    size_t n1 = num / 2;
+    size_t n2 = num - n1;
+    char *b1 = base;
+    char *b2 = base + n1 * s;
+    this->sort<ConstSize>(b1, n1);
+    this->sort<ConstSize>(b2, n2);
+    char *dst = this->tmp;
+    while (n1 > 0 && n2 > 0) {
+      if (this->cmp(b1, b2) <= 0) {
+        memcpy(dst, b1, s);
+        b1 += s;
+        n1--;
+      }
+      else {
+        memcpy(dst, b2, s);
+        b2 += s;
+        n2--;
+      }
+      dst += s;
+    }
+    if (n1 > 0) {
+      memcpy(dst, b1, n1 * s);
+    }
+    memcpy(base, this->tmp, (num - n2) * s);
+  }
+};
+
+int cmp_without_thunk(const void *a, const void *b, void *cmp)
+{
+  return reinterpret_cast<int (*)(const void *, const void *)>(cmp)(a, b);
+}
+
+}  // namespace
+
+extern "C" void qsort(void *base,
+                      size_t num,
+                      size_t size,
+                      int (*cmp)(const void *, const void *))
+{
+  if (num <= 1 || size == 0) {
+    return;
+  }
+  char stack_buffer[1024];
+  char *tmp = stack_buffer;
+  if (num > sizeof(stack_buffer) / size) {
+    tmp = num <= SIZE_MAX / size ? static_cast<char *>(malloc(num * size)) : nullptr;
+    if (tmp == nullptr) {
+      blender::BLI_qsort_r(base, num, size, cmp_without_thunk, reinterpret_cast<void *>(cmp));
+      return;
+    }
+  }
+  const MergeSort sorter = {size, cmp, tmp};
+  char *data = static_cast<char *>(base);
+  switch (size) {
+    case 4:
+      sorter.sort<4>(data, num);
+      break;
+    case 8:
+      sorter.sort<8>(data, num);
+      break;
+    case 12:
+      sorter.sort<12>(data, num);
+      break;
+    case 16:
+      sorter.sort<16>(data, num);
+      break;
+    default:
+      sorter.sort<0>(data, num);
+      break;
+  }
+  if (tmp != stack_buffer) {
+    free(tmp);
+  }
+}
+#endif /* __EMSCRIPTEN__ */
