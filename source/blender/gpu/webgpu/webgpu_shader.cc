@@ -1144,7 +1144,25 @@ static void wgsl_emulate_clip_distances(std::string &vertex, std::string &fragme
 {
   const std::string enable = "enable clip_distances;", attr = "@builtin(clip_distances)";
   const size_t member = vertex.find(attr);
-  if (member == std::string::npos || webgpu_device_has(WGPUFeatureName_ClipDistances)) {
+  if (member == std::string::npos) {
+    return;
+  }
+  if (webgpu_device_has(WGPUFeatureName_ClipDistances)) {
+    /* 6 distances take 2 of the 16 locations, 14 and 15 are invalid then: move gl_PointCoord (15, see the preamble). */
+    const std::string last = "@location(15u)";
+    const size_t open = vertex.rfind('{', member), close = vertex.find('}', member);
+    const size_t v = vertex.find(last, open), f = fragment.find(last);
+    if (v < close && f != std::string::npos) {
+      for (int l = 13; l >= 0; l--) {
+        const std::string loc = "@location(" + std::to_string(l) + "u)";
+        const size_t used = vertex.find(loc, open);
+        if (used == std::string::npos || used > close) {
+          vertex.replace(v, last.size(), loc);
+          fragment.replace(f, last.size(), loc);
+          break;
+        }
+      }
+    }
     return;
   }
   auto fail = [&](const char *why) { fprintf(stderr, "WGPU_CLIP '%s': %s\n", name, why); };

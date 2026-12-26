@@ -23,6 +23,11 @@ namespace blender::eevee {
 
 void VolumeModule::init()
 {
+  /* The world volume pass is recorded before #end_sync: without this its first sample has no buffers (no fog in it). */
+  properties.occupancy_buf_ = occupancy.occupancy_buf_ = &occupancy_buf_;
+  properties.volume_prop_buf_ = &volume_prop_buf_;
+  occupancy.hit_count_buf_ = &hit_count_buf_;
+
   enabled_ = false;
 
   const Scene *scene_eval = inst_.scene;
