@@ -20,6 +20,13 @@
 #include "draw_cache.hh"
 #include "draw_debug.hh"
 
+#ifdef __EMSCRIPTEN__
+namespace blender::gpu {
+void wgpu_canvas_read_scope(int delta); /* webgpu_context.cc */
+bool wgpu_sync_readback_available();
+}  // namespace blender::gpu
+#endif
+
 namespace blender::eevee {
 
 /* -------------------------------------------------------------------- */
@@ -1212,15 +1219,11 @@ bool ShadowModule::shadow_update_finished(int loop_count)
   }
 
 #ifdef __EMSCRIPTEN__
-  /* StorageBuf::read() has no synchronous GPU readback on WebGPU/wasm: it
-   * returns the stale host mirror, so view_needed_count is garbage (this was
-   * the bimodal weak-shadow flake — garbage either crossed SHADOW_VIEW_MAX or
-   * not, deciding whether remaining tilemap LODs ever rendered). Loop the
-   * analytic worst case instead: each iteration renders up to SHADOW_VIEW_MAX
-   * of the max_updated_view_count potentially-tagged views; surplus
-   * iterations are no-ops (no tagged views left to select). loop_count is
-   * already incremented when called, so it equals iterations completed. */
-  return loop_count * SHADOW_VIEW_MAX >= max_updated_view_count;
+  /* The statistics come back through a canvas. Without that: loop the analytic worst case, each iteration renders up to
+   * SHADOW_VIEW_MAX of the max_updated_view_count potentially-tagged views, surplus iterations are no-ops. */
+  if (!gpu::wgpu_sync_readback_available()) {
+    return loop_count * SHADOW_VIEW_MAX >= max_updated_view_count;
+  }
 #endif
 
   if (loop_count == 1) {
@@ -1233,7 +1236,13 @@ bool ShadowModule::shadow_update_finished(int loop_count)
     /* TODO: Only the first loop should call `async_flush_to_host()`, but we need to fix the VK and
      * Metal implementations first. */
     statistics_buf_.current().async_flush_to_host();
+#ifdef __EMSCRIPTEN__
+    gpu::wgpu_canvas_read_scope(1);
+#endif
     statistics_buf_.current().read();
+#ifdef __EMSCRIPTEN__
+    gpu::wgpu_canvas_read_scope(-1);
+#endif
     ShadowStatistics stats = statistics_buf_.current();
 
     if (stats.page_used_count > shadow_page_len_) {
