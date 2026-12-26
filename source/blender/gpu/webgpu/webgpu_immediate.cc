@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "BLI_utildefines.hh"
+
 #include "GPU_matrix.hh"
 #include "GPU_shader.hh"
 
@@ -69,6 +71,24 @@ void WebGPUImmediate::end()
     data_.assign(fan.begin(), fan.end());
     prim_type = GPU_PRIM_TRIS;
     vertex_idx = 3 * tri_count;
+  }
+
+  if (builtin_shader_bound == GPU_SHADER_3D_FLAT_COLOR && ELEM(prim_type, GPU_PRIM_LINES, GPU_PRIM_LINE_STRIP, GPU_PRIM_TRIS)) {
+    /* The color of a line / triangle is the one of its last vertex, callers leave the others unset (#immAttrSkip). WebGPU takes
+     * the first vertex: turn every line around, rotate the triangles (same winding). */
+    const size_t stride = vertex_format.stride;
+    uchar *data = data_.data();
+    if (prim_type == GPU_PRIM_LINE_STRIP) {
+      for (size_t i = 0, j = size_t(vertex_idx) - 1; i < j; i++, j--) {
+        std::swap_ranges(data + i * stride, data + (i + 1) * stride, data + j * stride);
+      }
+    }
+    else {
+      const size_t step = (prim_type == GPU_PRIM_LINES ? 2 : 3) * stride;
+      for (size_t i = 0; i + step <= size_t(vertex_idx) * stride; i += step) {
+        std::rotate(data + i, data + i + step - stride, data + i + step);
+      }
+    }
   }
 
   const size_t used = size_t(vertex_idx) * vertex_format.stride;

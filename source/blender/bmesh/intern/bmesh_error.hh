@@ -72,8 +72,8 @@ void BMO_error_clear(BMesh *bm);
 #define BM_ELEM_INDEX_VALIDATE(_bm, _msg_a, _msg_b) \
   BM_mesh_elem_index_validate(_bm, __FILE__ ":" STRINGIFY(__LINE__), __func__, _msg_a, _msg_b)
 
-/* BMESH_ASSERT */
-#ifdef WITH_ASSERT_ABORT
+/* BMESH_ASSERT (web: only prints, like in a release). */
+#if defined(WITH_ASSERT_ABORT) && !defined(__EMSCRIPTEN__)
 #  define _BMESH_DUMMY_ABORT abort
 #else
 #  define _BMESH_DUMMY_ABORT() (void)0

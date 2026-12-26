@@ -11,6 +11,10 @@
 
 #include <cstdlib>
 
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
+
 /* BEGIN copied from BLI_asan.hh */
 
 /* Clang defines this. */
@@ -62,7 +66,13 @@ MEM_INLINE void MEM_trigger_error_on_memory_block(const void *address, const siz
 #else
 MEM_INLINE void MEM_trigger_error_on_memory_block(const void * /*address*/, const size_t /*size*/)
 {
-#  ifdef WITH_ASSERT_ABORT
+#  ifdef __EMSCRIPTEN__
+  /* Never abort: releases are built without WITH_ASSERT_ABORT, they print the error and go on. The stack helps to find it. */
+  static int count = 0;
+  if (count++ < 3) {
+    EM_ASM({ Error.stackTraceLimit = 40; console.error("MEM_ERROR " + new Error().stack); });
+  }
+#  elif defined(WITH_ASSERT_ABORT)
   abort();
 #  endif
 }
