@@ -1159,8 +1159,17 @@ struct OccRound {
   std::vector<uint32_t> results;
 };
 static OccRound g_occ_rounds[8];
+void wgpu_canvas_read_scope(int delta);
+bool wgpu_canvas_read_buffer(WGPUDevice dev, WGPUBuffer buf, size_t size, void *dst);
 static int g_occ_round_next = 0;
 static int g_occ_hint_x = INT32_MIN, g_occ_hint_y = INT32_MIN;
+static bool g_occ_sync = false;
+
+/* Clicks and drags wait for their own answer (through a canvas); mouse moves only highlight, they use the rounds above. */
+void wgpu_select_query_sync(const bool sync)
+{
+  g_occ_sync = sync;
+}
 
 void wgpu_select_query_hint(int x, int y)
 {
@@ -1255,6 +1264,7 @@ void WebGPUContext::occlusion_pool_read(uint32_t count, uint32_t *r_values)
   count = std::min(count, occ_qset_capacity_);
   /* Resolve this round into a mappable buffer and collect it asynchronously
    * (results are 64-bit sample counts). */
+  const bool sync = g_occ_sync && wgpu_sync_readback_available();
   render_pass_end();
   WGPUCommandEncoder enc = ensure_encoder();
   if (enc == nullptr) {
@@ -1270,8 +1280,8 @@ void WebGPUContext::occlusion_pool_read(uint32_t count, uint32_t *r_values)
   md.label = {"occ_map", WGPU_STRLEN};
   md.size = size;
   md.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
-  WGPUBuffer map_buf = wgpuDeviceCreateBuffer(device_, &md);
-  if (resolve_buf == nullptr || map_buf == nullptr) {
+  WGPUBuffer map_buf = sync ? nullptr : wgpuDeviceCreateBuffer(device_, &md);
+  if (resolve_buf == nullptr || (map_buf == nullptr && !sync)) {
     if (resolve_buf) {
       wgpu_buffer_free(resolve_buf);
     }
@@ -1281,6 +1291,23 @@ void WebGPUContext::occlusion_pool_read(uint32_t count, uint32_t *r_values)
     return;
   }
   wgpuCommandEncoderResolveQuerySet(enc, occ_qset_, 0, count, resolve_buf, 0);
+  if (sync) {
+    flush_encoder();
+    std::vector<uint64_t> vals(count);
+    wgpu_canvas_read_scope(1);
+    if (wgpu_canvas_read_buffer(device_, resolve_buf, size, vals.data())) {
+      OccRound &round = g_occ_rounds[g_occ_round_next++ % 8];
+      round.x = g_occ_hint_x;
+      round.y = g_occ_hint_y;
+      round.results.assign(count, 0u);
+      for (uint32_t i = 0; i < count; i++) {
+        r_values[i] = round.results[i] = uint32_t(std::min<uint64_t>(vals[i], 0xFFFFFFFFu));
+      }
+    }
+    wgpu_canvas_read_scope(-1);
+    wgpu_buffer_free(resolve_buf);
+    return;
+  }
   wgpuCommandEncoderCopyBufferToBuffer(enc, resolve_buf, 0, map_buf, 0, size);
   flush_encoder();
   wgpu_buffer_free(resolve_buf);

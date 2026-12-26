@@ -48,6 +48,12 @@
 
 namespace blender {
 
+#ifdef __EMSCRIPTEN__
+namespace gpu {
+void wgpu_select_query_sync(bool sync); /* webgpu_context.cc */
+}
+#endif
+
 /**
  * Store all gizmo-maps here. Anyone who wants to register a gizmo for a certain
  * area type can query the gizmo-map to do so.
@@ -824,6 +830,10 @@ wmGizmo *wm_gizmomap_highlight_find(wmGizmoMap *gzmap,
     do_step[i] = WM_gizmo_context_check_drawstep(C, eWM_GizmoFlagMapDrawStep(i));
   }
 
+#ifdef __EMSCRIPTEN__
+  gpu::wgpu_select_query_sync(event->type != MOUSEMOVE);
+#endif
+
   for (wmGizmoGroup &gzgroup : gzmap->groups) {
 
     /* If it were important we could initialize here,
@@ -862,6 +872,10 @@ wmGizmo *wm_gizmomap_highlight_find(wmGizmoMap *gzmap,
           C, mval, visible_3d_gizmos.data(), visible_3d_gizmos.size(), r_part);
     }
   }
+
+#ifdef __EMSCRIPTEN__
+  gpu::wgpu_select_query_sync(false);
+#endif
 
   gzmap->update_flag[WM_GIZMOMAP_DRAWSTEP_3D] &= ~GIZMOMAP_IS_REFRESH_CALLBACK;
   gzmap->update_flag[WM_GIZMOMAP_DRAWSTEP_2D] &= ~GIZMOMAP_IS_REFRESH_CALLBACK;

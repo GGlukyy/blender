@@ -3384,6 +3384,12 @@ static eHandlerActionFlag wm_handlers_do_gizmo_handler(bContext *C,
     if (handle_highlight == false && wm_gizmomap_highlight_pending(gzmap)) {
       handle_highlight = true;
     }
+#ifdef __EMSCRIPTEN__
+    /* The highlight of the last mouse move may still be the answer for the place before it. */
+    if (event->type == LEFTMOUSE && event->val == KM_PRESS) {
+      handle_highlight = true;
+    }
+#endif
   }
 
   if (handle_highlight) {
