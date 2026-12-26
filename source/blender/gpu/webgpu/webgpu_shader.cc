@@ -2107,6 +2107,19 @@ void WebGPUShader::vertex_shader_from_glsl(const shader::ShaderCreateInfo & /*in
       uses_vertex_id_ = true;
     }
   }
+  if (writes_point_size_ && uses_vertex_id_ &&
+      (this->name_get().find("gsplat") != StringRefNull::not_found ||
+       this->name_get().find("overlay_extra_grid") != StringRefNull::not_found))
+  {
+    /* The quads of the points are drawn with the indices point * 4 + corner. By name: a change of the common text would change
+     * the cache key of every shader. */
+    const std::string from = "((gpu_point_expand > 0.5) ? gl_InstanceIndex : gl_VertexIndex)";
+    const size_t pos = patch.find(from);
+    if (pos != std::string::npos) {
+      patch.replace(pos, from.size(), "((gpu_point_expand > 0.5) ? (gl_VertexIndex >> 2) : gl_VertexIndex)");
+      pulls_points_ = true;
+    }
+  }
   if (!sources.is_empty()) {
     sources[SOURCES_INDEX_VERSION] = patch;
   }

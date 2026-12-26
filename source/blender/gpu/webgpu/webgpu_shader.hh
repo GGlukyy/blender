@@ -121,6 +121,7 @@ class WebGPUShader : public Shader {
   bool translate_attempted_ = false;
   /* Point-sprite expansion eligibility (set from the pre-patch GLSL). */
   bool writes_point_size_ = false;
+  bool pulls_points_ = false;
   bool uses_vertex_id_ = false;
   bool uses_point_coord_ = false;
 
@@ -174,6 +175,11 @@ class WebGPUShader : public Shader {
   bool can_expand_points() const
   {
     return writes_point_size_;
+  }
+  /* The vertex shader has no attributes, it makes the point from its index (Gaussian splats, light probe volume). */
+  bool pulls_points() const
+  {
+    return pulls_points_;
   }
   /* Upload-on-dirty push-constant slice; false when the shader has none. */
   bool push_const_slice(WGPUBuffer &r_buf, uint64_t &r_off, uint64_t &r_size);

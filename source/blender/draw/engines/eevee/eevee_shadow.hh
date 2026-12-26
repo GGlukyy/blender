@@ -347,6 +347,12 @@ class ShadowModule {
 
   void init();
 
+  /** Known after init(). */
+  bool is_enabled() const
+  {
+    return enabled_;
+  }
+
   void begin_sync();
   /** Register a shadow caster or receiver. */
   void sync_object(const ObjectHandle &ob_handle,

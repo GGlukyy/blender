@@ -589,11 +589,12 @@ static WGPUBuffer fan_index_buffer(WebGPUContext *ctx, uint32_t verts)
  * with buffer copies so the compute pass needs no per-draw uniforms (a queue write would land
  * before the whole submit, not before this draw). Recorded outside any render pass; the shared
  * scratch buffers are reused by the next conversion, which is ordered after this draw's pass. */
+static constexpr uint32_t POINT_PROCEDURAL_MAX = 65536; /* 1.5 MB of indices. */
 static WGPUBuffer point_indirect_convert(
-    WebGPUContext *ctx, WGPUBuffer src, intptr_t offset, intptr_t stride, int count, bool indexed)
+    WebGPUContext *ctx, WGPUBuffer src, intptr_t offset, intptr_t stride, int count, bool indexed, bool procedural)
 {
   static WGPUDevice s_dev = nullptr;
-  static WGPUComputePipeline s_pipes[2] = {nullptr, nullptr};
+  static WGPUComputePipeline s_pipes[3] = {nullptr, nullptr, nullptr};
   static WGPUBuffer s_in = nullptr, s_out = nullptr;
   static int s_cap = 0;
   WGPUDevice dev = ctx->device();
@@ -602,21 +603,22 @@ static WGPUBuffer point_indirect_convert(
   }
   if (s_dev != dev) {
     s_dev = dev;
-    s_pipes[0] = s_pipes[1] = nullptr;
+    s_pipes[0] = s_pipes[1] = s_pipes[2] = nullptr;
     s_in = s_out = nullptr;
     s_cap = 0;
   }
-  WGPUComputePipeline &s_pipe = s_pipes[indexed ? 1 : 0];
+  WGPUComputePipeline &s_pipe = s_pipes[procedural ? 2 : indexed ? 1 : 0];
   if (s_pipe == nullptr) {
     /* Gathered commands are 5 words apart; the instance_first word differs per layout. */
     static const char *WGSL =
         "@group(0) @binding(0) var<storage, read> src : array<u32>;\n"
         "@group(0) @binding(1) var<storage, read_write> dst : array<u32>;\n"
         "override first_instance_word : u32 = 3u;\n"
+        "override max_points : u32 = 0xffffffffu;\n"
         "@compute @workgroup_size(1) fn main(@builtin(workgroup_id) w : vec3u) {\n"
         "  let s = w.x * 5u;\n"
         "  let d = w.x * 5u;\n"
-        "  dst[d] = src[s] * 6u;\n"
+        "  dst[d] = min(src[s], max_points) * 6u;\n"
         "  dst[d + 1u] = src[s + 1u];\n"
         "  dst[d + 2u] = src[s + 2u] * 6u;\n"
         "  dst[d + 3u] = 0u;\n"
@@ -636,11 +638,13 @@ static WGPUBuffer point_indirect_convert(
     cpd.label = {"point_indirect_convert", WGPU_STRLEN};
     cpd.compute.module = mod;
     cpd.compute.entryPoint = {"main", WGPU_STRLEN};
-    WGPUConstantEntry ce = {};
-    ce.key = {"first_instance_word", WGPU_STRLEN};
-    ce.value = indexed ? 4.0 : 3.0;
-    cpd.compute.constantCount = 1;
-    cpd.compute.constants = &ce;
+    WGPUConstantEntry ce[2] = {};
+    ce[0].key = {"first_instance_word", WGPU_STRLEN};
+    ce[0].value = indexed ? 4.0 : 3.0;
+    ce[1].key = {"max_points", WGPU_STRLEN};
+    ce[1].value = procedural ? double(POINT_PROCEDURAL_MAX) : 4294967295.0;
+    cpd.compute.constantCount = 2;
+    cpd.compute.constants = ce;
     s_pipe = wgpuDeviceCreateComputePipeline(dev, &cpd);
     wgpuShaderModuleRelease(mod);
     if (s_pipe == nullptr) {
@@ -939,6 +943,7 @@ void WebGPUBatch::record_draw(int vertex_first,
    * point_indirect_convert. */
   bool expand_indexed = false;
   uint32_t expand_points_count = 0;
+  bool point_procedural = false;
   WGPUBuffer expand_ib = nullptr;
   const bool indirect_points = indirect_buf != nullptr && indirect_count > 0;
   if (!expand_points && topo == WGPUPrimitiveTopology_PointList && shader->can_expand_points() &&
@@ -969,10 +974,21 @@ void WebGPUBatch::record_draw(int vertex_first,
            (vs->format.stride & 3) == 0;
       any_src = vs;
     }
+    const bool pull = shader->pulls_points() && any_src == nullptr;
+    if (pull && verts_(0) != nullptr) {
+      any_src = static_cast<const WebGPUVertexBuffer *>(verts_(0)); /* Only for the number of points. */
+    }
     if (!pibo && any_src != nullptr) {
       count = any_src->vertex_len;
     }
-    if (!(ok && any_src != nullptr && count > 0)) {
+    if (pull && !pibo && any_src == nullptr && indirect_points) {
+      /* Procedural: only the GPU knows the number. point_indirect_convert() clamps it. */
+      point_procedural = true;
+      expand_indexed = true;
+      expand_points_count = POINT_PROCEDURAL_MAX;
+      topo = WGPUPrimitiveTopology_TriangleList;
+    }
+    else if (!(ok && any_src != nullptr && count > 0)) {
       static int s_pe_log = 0;
       if (s_pe_log++ < 12) {
         fprintf(stderr, "WGPU_PTS %s NOT expanded '%s': ok=%d any_src=%d count=%u idata=%d subrange=%d raw=%u first=%u\n",
@@ -1025,13 +1041,12 @@ void WebGPUBatch::record_draw(int vertex_first,
         }
         pe.points = uint32_t(verts.size());
         pe.indirect = indirect_points;
-        if (indirect_points && pibo &&
-            std::find(verts.begin(), verts.end(), UINT32_MAX) != verts.end())
+        if (pibo && (pull || (indirect_points && std::find(verts.begin(), verts.end(), UINT32_MAX) != verts.end())))
         {
           std::vector<uint32_t> idx(size_t(pe.points) * 6);
           for (uint32_t p = 0; p < pe.points; p++) {
-            const uint32_t b = p * 4;
             const bool hide = verts[p] == UINT32_MAX;
+            const uint32_t b = (pull ? (hide ? 0 : verts[p]) : p) * 4;
             const uint32_t q[6] = {b, b + 1, b + 2, b + 2, b + 1, b + 3};
             for (int k = 0; k < 6; k++) {
               idx[size_t(p) * 6 + k] = hide ? b : q[k];
@@ -1515,7 +1530,7 @@ void WebGPUBatch::record_draw(int vertex_first,
     const intptr_t stride = (indirect_stride > 0) ? indirect_stride :
                                                     intptr_t((indexed ? 5 : 4) * sizeof(uint32_t));
     point_ind = src ? point_indirect_convert(
-                          ctx, src, indirect_offset, stride, indirect_count, indexed) :
+                          ctx, src, indirect_offset, stride, indirect_count, indexed, point_procedural) :
                       nullptr;
     if (point_ind == nullptr) {
       if (bg) {

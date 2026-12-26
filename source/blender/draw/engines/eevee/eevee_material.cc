@@ -355,7 +355,8 @@ Material &MaterialModule::material_sync(const ObjectHandle &ob_handle,
       }
     }
 
-    if (!(ob->visibility_flag & OB_HIDE_SHADOW)) {
+    /* Web: not when shadows are off (default on the iPad), that is one of three shaders to translate and compile per material. */
+    if (!(ob->visibility_flag & OB_HIDE_SHADOW) && (inst_.shadows.is_enabled() || inst_.is_baking())) {
       mat.shadow = material_pass_get(ob, blender_mat, MAT_PIPE_SHADOW, geometry_type);
     }
 

@@ -802,6 +802,11 @@ void Instance::draw_viewport()
   bool skipped_shadow = false;
   web_skipped = gpu::wgpu_async_skipped_take(skipped_shadow);
   web_skipped_shadow |= skipped_shadow;
+  static const bool log_samples = getenv("EEVEE_LOG_SAMPLES") != nullptr;
+  if (log_samples) {
+    fprintf(stderr, "EEVEE_SAMPLE %d finished=%d skipped=%d pending=%d queued=%d/%d\n", int(sampling.sample_index()), int(sampling.finished_viewport()),
+            int(web_skipped), gpu::wgpu_async_pipelines_pending(), int(materials.queued_shaders_count), int(materials.queued_textures_count));
+  }
   if (web_skipped || gpu::wgpu_async_pipelines_pending() > 0) {
     if (materials.queued_shaders_count == 0) {
       info_append_i18n("Compiling shaders ({} remaining)", gpu::wgpu_async_pipelines_pending());
