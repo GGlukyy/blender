@@ -1406,8 +1406,10 @@ void ShadowModule::render(View &view, int2 extent)
 #ifdef __EMSCRIPTEN__
       /* H58: WGSL has no texture atomics, the shadow depth min in eevee_surf_shadow is a
        * non-atomic load/compare/store, so overlapping fragments race and a farther depth can win
-       * (soft area shadows lighter + different every render). In final renders rasterize the casters
-       * again in a new render pass: it only writes closer depths, which removes almost all races.
+       * (soft area shadows lighter + different every render). Rasterize the casters again in a new
+       * render pass: it only writes closer depths, which removes almost all races. The viewport
+       * keeps a page until its casters change, so one lost race stays on screen as a hole in the
+       * shadow: one more pass there (measured < 0.5 ms, only updated pages are rasterized).
        * `?env=WGPU_SHADOW_PASSES=N` overrides (1 = old behaviour). */
       static const int web_passes_env = [] {
         const char *e = getenv("WGPU_SHADOW_PASSES");
@@ -1415,7 +1417,7 @@ void ShadowModule::render(View &view, int2 extent)
       }();
       const int web_passes = web_passes_env ? web_passes_env :
                              (inst_.is_image_render || inst_.is_light_bake) ? 2 :
-                                                                              1;
+                                                                              3;
       for (int web_pass = 0; web_pass < web_passes; web_pass++) {
         if (web_pass > 0) {
           GPU_flush(); /* Ends the render pass: the next one sees the previous depth writes. */

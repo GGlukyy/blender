@@ -198,6 +198,9 @@ class WebGPUContext : public Context {
   WGPUSampler default_sampler_ = nullptr;
   WGPUSampler nearest_sampler_ = nullptr;
   std::unordered_map<uint64_t, WGPUTextureView> dummy_storage_views_;
+  /* Stand-ins for sampled textures and UBOs that nobody bound. */
+  std::unordered_map<uint32_t, WGPUTextureView> dummy_sample_views_;
+  WGPUBuffer dummy_ubo_ = nullptr;
   /* Bind groups keyed on shader + resolved entries (see build_bind_group).
    * Every entry resource is explicitly AddRef'd while cached: the bind group's
    * own internal refs keep the underlying JS objects alive but NOT the C-side
@@ -561,6 +564,8 @@ class WebGPUContext : public Context {
   };
   /* 1x1 dummy storage view of an exact format/dimension, for bindings whose
    * bound texture format mismatches the shader's declared image format. */
+  WGPUTextureView dummy_sample_view(WGPUTextureSampleType type, WGPUTextureViewDimension dim);
+  WGPUBuffer dummy_uniform_buffer();
   WGPUTextureView dummy_storage_view(WGPUTextureFormat format,
                                      WGPUTextureViewDimension dim,
                                      uint32_t variant = 0);

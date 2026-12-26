@@ -833,9 +833,7 @@ wmGizmo *wm_gizmomap_highlight_find(wmGizmoMap *gzmap,
 #ifdef __EMSCRIPTEN__
   /* A move between the press and the drag it becomes counts too: the highlight decides there if the
    * tool or its fallback (box select) gets the drag. */
-  const wmWindow *win = CTX_wm_window(C);
-  gpu::wgpu_select_query_sync(event->type != MOUSEMOVE ||
-                              (win->event_queue_check_drag && !win->event_queue_check_drag_handled));
+  gpu::wgpu_select_query_sync(event->type != MOUSEMOVE || CTX_wm_window(C)->event_queue_check_drag);
 #endif
 
   for (wmGizmoGroup &gzgroup : gzmap->groups) {

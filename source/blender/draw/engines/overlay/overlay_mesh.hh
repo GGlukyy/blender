@@ -226,8 +226,13 @@ class Meshes : Overlay {
       pass.bind_texture("weight_tx", res.weight_ramp_tx);
     }
 
+    /* Faces and cages are drawn with the depth buffer attached unless #xray_enabled_ (see #draw_line). Reading it there
+     * is an error on WebGPU (the whole frame is dropped). The depth test already hides what is occluded. */
+    gpu::Texture **face_depth_tex = (state.xray_enabled) ? depth_tex : &res.dummy_depth_tx;
+
     auto mesh_edit_common_resource_bind = [&](PassSimple &pass, float alpha, float ndc_offset) {
-      pass.bind_texture("depth_tx", depth_tex);
+      const bool is_face_pass = ELEM(&pass, &edit_mesh_faces_ps_, &edit_mesh_cages_ps_);
+      pass.bind_texture("depth_tx", is_face_pass ? face_depth_tex : depth_tex);
       /* TODO(fclem): UBO. */
       pass.push_constant("wire_shading", is_wire_shading_mode);
       pass.push_constant("select_face", select_face_);

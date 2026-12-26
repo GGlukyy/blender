@@ -1150,6 +1150,97 @@ WGPUTextureView WebGPUContext::dummy_storage_view(WGPUTextureFormat format,
   return view;
 }
 
+/* Sample type of a color texture format as the bind group layout sees it (UnfilterableFloat counts as Float). */
+static WGPUTextureSampleType wgpu_color_sample_type(const WGPUTextureFormat format)
+{
+  switch (format) {
+    case WGPUTextureFormat_R8Uint:
+    case WGPUTextureFormat_R16Uint:
+    case WGPUTextureFormat_R32Uint:
+    case WGPUTextureFormat_RG8Uint:
+    case WGPUTextureFormat_RG16Uint:
+    case WGPUTextureFormat_RG32Uint:
+    case WGPUTextureFormat_RGBA8Uint:
+    case WGPUTextureFormat_RGBA16Uint:
+    case WGPUTextureFormat_RGBA32Uint:
+    case WGPUTextureFormat_RGB10A2Uint:
+      return WGPUTextureSampleType_Uint;
+    case WGPUTextureFormat_R8Sint:
+    case WGPUTextureFormat_R16Sint:
+    case WGPUTextureFormat_R32Sint:
+    case WGPUTextureFormat_RG8Sint:
+    case WGPUTextureFormat_RG16Sint:
+    case WGPUTextureFormat_RG32Sint:
+    case WGPUTextureFormat_RGBA8Sint:
+    case WGPUTextureFormat_RGBA16Sint:
+    case WGPUTextureFormat_RGBA32Sint:
+      return WGPUTextureSampleType_Sint;
+    default:
+      return WGPUTextureSampleType_Float;
+  }
+}
+
+/* The texture in the slot cannot feed the binding at all (float texture left over by another pass in a uint slot...). GL reads
+ * undefined values, WebGPU drops the whole frame. */
+static bool wgpu_sample_type_mismatch(const WebGPUTexture &tex, const WgslResourceBinding &b)
+{
+  if (tex.is_depth_format()) {
+    return false; /* Depth or stencil aspect, see wgpu_sample_view(). */
+  }
+  const WGPUTextureSampleType want = ELEM(b.tex_sample, WGPUTextureSampleType_Uint, WGPUTextureSampleType_Sint) ?
+                                         b.tex_sample :
+                                         WGPUTextureSampleType_Float;
+  return b.tex_sample != WGPUTextureSampleType_Depth && wgpu_color_sample_type(tex.wgpu_format()) != want;
+}
+
+WGPUTextureView WebGPUContext::dummy_sample_view(const WGPUTextureSampleType type, const WGPUTextureViewDimension dim)
+{
+  const uint32_t key = (uint32_t(type) << 8) | uint32_t(dim);
+  auto it = dummy_sample_views_.find(key);
+  if (it != dummy_sample_views_.end()) {
+    return it->second;
+  }
+  if (device_ == nullptr) {
+    return nullptr;
+  }
+  const bool cube = ELEM(dim, WGPUTextureViewDimension_Cube, WGPUTextureViewDimension_CubeArray);
+  WGPUTextureDescriptor td = {};
+  td.dimension = (dim == WGPUTextureViewDimension_3D) ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+  td.size = {1, 1, cube ? 6u : 1u};
+  td.format = (type == WGPUTextureSampleType_Uint)  ? WGPUTextureFormat_R32Uint :
+              (type == WGPUTextureSampleType_Sint)  ? WGPUTextureFormat_R32Sint :
+              (type == WGPUTextureSampleType_Depth) ? WGPUTextureFormat_Depth32Float :
+                                                      WGPUTextureFormat_RGBA8Unorm;
+  td.mipLevelCount = 1;
+  td.sampleCount = 1;
+  td.usage = WGPUTextureUsage_TextureBinding;
+  td.label = {"dummy_sample", WGPU_STRLEN};
+  WGPUTexture tex = wgpuDeviceCreateTexture(device_, &td);
+  WGPUTextureView view = nullptr;
+  if (tex) {
+    WGPUTextureViewDescriptor vd = {};
+    vd.format = td.format;
+    vd.dimension = dim;
+    vd.mipLevelCount = 1;
+    vd.arrayLayerCount = cube ? 6 : 1;
+    view = wgpuTextureCreateView(tex, &vd);
+  }
+  dummy_sample_views_[key] = view;
+  return view;
+}
+
+WGPUBuffer WebGPUContext::dummy_uniform_buffer()
+{
+  if (dummy_ubo_ == nullptr && device_ != nullptr) {
+    WGPUBufferDescriptor bd = {};
+    bd.usage = WGPUBufferUsage_Uniform;
+    bd.size = 65536; /* maxUniformBufferBindingSize: large enough for any block. WebGPU zeroes it. */
+    bd.label = {"dummy_ubo", WGPU_STRLEN};
+    dummy_ubo_ = wgpuDeviceCreateBuffer(device_, &bd);
+  }
+  return dummy_ubo_;
+}
+
 /* Completed occlusion rounds, keyed by the cursor position the round was
  * issued for (wgpu_select_query_hint). The gizmo handler re-queries the PRESS
  * position when a drag starts — serving that position's completed round (not
@@ -2802,6 +2893,16 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
   extern int g_stat_bindgroups;
   g_stat_bindgroups++;
 
+  /* Snapshot / dummy substitutes. */
+  std::vector<bool> &view_replaced = bg_view_replaced_;
+  view_replaced.assign(bindings.size(), false);
+  const auto dummy_warn = [](WebGPUShader *shader, const WgslResourceBinding &b) {
+    static int s_warn = 0;
+    if (s_warn++ < 20) {
+      fprintf(stderr, "WGPU_BG dummy '%s' @%u kind=%d res='%s'\n", shader->name_get().c_str(), b.binding, int(b.kind), b.res_name.c_str());
+    }
+  };
+
   for (const WgslResourceBinding &b : bindings) {
     WGPUBindGroupEntry e = {};
     e.binding = b.binding;
@@ -2828,6 +2929,11 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
       case WgslResourceBinding::UBO: {
         e.buffer = (b.slot >= 0) ? bound_ubo_[b.slot] : nullptr;
         e.size = WGPU_WHOLE_SIZE;
+        if (e.buffer == nullptr) {
+          /* Nothing bound: GL reads zeros (planar probes of a World with a Shader to RGB node). */
+          e.buffer = dummy_uniform_buffer();
+          dummy_warn(shader, b);
+        }
         break;
       }
       case WgslResourceBinding::SSBO: {
@@ -2861,7 +2967,12 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
       case WgslResourceBinding::TEXTURE: {
         WebGPUTexture *t = (b.slot >= 0) ? bound_tex_[b.slot] : nullptr;
         /* Depth-stencil textures must be bound through a single-aspect view. */
-        e.textureView = t ? t->wgpu_sample_view() : nullptr;
+        e.textureView = (t && !wgpu_sample_type_mismatch(*t, b)) ? t->wgpu_sample_view() : nullptr;
+        if (e.textureView == nullptr) {
+          e.textureView = dummy_sample_view(b.tex_sample, b.view_dim);
+          view_replaced[entries.size()] = true;
+          dummy_warn(shader, b);
+        }
         break;
       }
       case WgslResourceBinding::STORAGE_TEXTURE: {
@@ -2909,9 +3020,6 @@ WGPUBindGroup WebGPUContext::build_bind_group(WebGPUShader *shader,
     return nullptr;
   }
 
-  /* Snapshot / dummy substitutes. */
-  std::vector<bool> &view_replaced = bg_view_replaced_;
-  view_replaced.assign(entries.size(), false);
   int storage_tex_len = 0;
   for (const WgslResourceBinding &b : bindings) {
     storage_tex_len += (b.kind == WgslResourceBinding::STORAGE_TEXTURE);

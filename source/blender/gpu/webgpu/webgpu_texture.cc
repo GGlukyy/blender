@@ -11,6 +11,8 @@
 #include "BLI_math_half.hh"
 #include <cstdlib>
 
+#include "GPU_capabilities.hh"
+
 #include "webgpu_context.hh"
 #include "webgpu_texture.hh"
 
@@ -371,6 +373,12 @@ bool WebGPUTexture::init_internal()
     return false; /* The caller uploads the image uncompressed (#IMB_create_gpu_texture). */
   }
   wgpu_format_ = webgpu_texture_format(format_);
+
+  if ((type_ & GPU_TEXTURE_3D) && std::max({w_, h_, d_}) > GPU_max_texture_3d_size()) {
+    /* WebGPU would create an invalid texture (every frame that uses it is dropped). Fail like the
+     * other backends: EEVEE tries other shapes of its light probe atlas until one fits. */
+    return false;
+  }
 
   WebGPUContext *ctx = ctx_get();
   if (ctx == nullptr || ctx->device() == nullptr) {
