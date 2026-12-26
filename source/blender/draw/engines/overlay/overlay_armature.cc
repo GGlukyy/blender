@@ -1424,7 +1424,7 @@ static void bone_draw_octa(const Armatures::DrawContext *ctx,
 
 #ifdef __EMSCRIPTEN__
   /* CPU pick fallback: the filled body is clickable, not just the axis. */
-  if (ctx->is_filled && ctx->res->selection_type != draw::select::SelectionType::DISABLED) {
+  if (ctx->is_filled && ctx->res->use_cpu_pick()) {
     const float4x4 m = ctx->ob->object_to_world() * float4x4(bone.disp_mat());
     const float3 root = math::transform_point(m, float3(0.0f));
     const float3 tip = math::transform_point(m, float3(0.0f, 1.0f, 0.0f));
@@ -1543,7 +1543,7 @@ static void bone_draw_b_bone(const Armatures::DrawContext *ctx,
 
 #ifdef __EMSCRIPTEN__
   /* CPU pick fallback: the drawn curve, not the straight head-tail line. */
-  if (ctx->res->selection_type != draw::select::SelectionType::DISABLED) {
+  if (ctx->res->use_cpu_pick()) {
     for (const Mat4 &in_bone_mat : bbone_matrices) {
       const float4x4 m = ctx->ob->object_to_world() * float4x4(in_bone_mat.mat);
       ctx->res->bone_shape_edges_override.append(math::transform_point(m, float3(0.0f)));
@@ -1779,7 +1779,7 @@ static void bone_draw(const eArmature_Drawtype drawtype,
     ctx->res->bone_segment_override = std::make_pair(
         math::transform_point(world, float3(0.0f)),
         math::transform_point(world, float3(0.0f, 1.0f, 0.0f)));
-    if (use_custom_shape && ctx->res->selection_type != draw::select::SelectionType::DISABLED) {
+    if (use_custom_shape && ctx->res->use_cpu_pick()) {
       bone_pick_custom_shape(ctx, world, bone.as_posebone()->custom, boneflag);
     }
   }

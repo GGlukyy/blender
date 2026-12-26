@@ -19,6 +19,10 @@
 #  include "DNA_mesh_types.h"
 #  include "DNA_view3d_types.h"
 #  include "DRW_render.hh"
+namespace blender::gpu {
+void wgpu_canvas_read_scope(int delta); /* webgpu_context.cc */
+bool wgpu_sync_readback_available();
+}  // namespace blender::gpu
 #endif
 
 #include "DRW_gpu_wrapper.hh"
@@ -104,6 +108,14 @@ struct SelectMap {
   /** Track objects with OB_DRAW_IN_FRONT. */
   Vector<bool> in_front_map;
 #ifdef __EMSCRIPTEN__
+  /** The result of the GPU can be read (through a canvas): picks are exact like on desktop. Set by its
+   * first hit: where the read or the storage writes of the fragment shaders do not work, everything
+   * below stays in use (approximate CPU pick). */
+  static inline bool gpu_pick_works = false;
+  bool use_cpu_pick() const
+  {
+    return selection_type != SelectionType::DISABLED && !gpu_pick_works;
+  }
   /** World-space AABB per internal id, for the CPU pick fallback (the WebGPU
    * backend cannot read the GPU result back synchronously — no JSPI). */
   Vector<std::pair<float3, float3>> bounds_map;
@@ -172,7 +184,7 @@ struct SelectMap {
     in_front_map.append(ob_ref.object->dtx & OB_DRAW_IN_FRONT);
 
 #ifdef __EMSCRIPTEN__
-    {
+    if (!gpu_pick_works) {
       /* Record the world AABB for the CPU pick fallback (see read_result). */
       float3 bmin(-0.5f), bmax(0.5f);
       if (const std::optional<Bounds<float3>> b = BKE_object_boundbox_get(ob_ref.object)) {
@@ -414,6 +426,21 @@ struct SelectMap {
   }
 
 #ifdef __EMSCRIPTEN__
+  void read_gpu_result()
+  {
+    if (!gpu::wgpu_sync_readback_available()) {
+      return;
+    }
+    gpu::wgpu_canvas_read_scope(1);
+    select_output_buf.read();
+    gpu::wgpu_canvas_read_scope(-1);
+    const bool bitmap = info_buf.mode == SelectType::SELECT_ALL;
+    const int64_t len = bitmap ? (select_id_map.size() + 31) / 32 : select_id_map.size();
+    for (int64_t i = 0; i < len && !gpu_pick_works; i++) {
+      gpu_pick_works = select_output_buf[i] != (bitmap ? 0u : 0xFFFFFFFFu);
+    }
+  }
+
   void cpu_pick_fallback()
   {
     View &view = View::default_get();
@@ -727,14 +754,16 @@ struct SelectMap {
      * So it should eventually be transformed into a backend
      * workaround instead of being fixed in user code. */
     select_output_buf.async_flush_to_host();
-    select_output_buf.read();
-
 #ifdef __EMSCRIPTEN__
-    /* The WebGPU backend cannot read GPU buffers back synchronously (no JSPI):
-     * select_output_buf still holds its clear pattern here. Synthesize the hits
-     * on the CPU from the world AABBs recorded at sync time. Approximate (bbox,
-     * not rasterized geometry), but it makes click/box select functional. */
-    cpu_pick_fallback();
+    /* No synchronous map of GPU buffers (no JSPI). Without a result of the GPU select_output_buf still
+     * holds its clear pattern: synthesize the hits on the CPU from the shapes and world AABBs recorded
+     * at sync time (approximate). */
+    read_gpu_result();
+    if (!gpu_pick_works) {
+      cpu_pick_fallback();
+    }
+#else
+    select_output_buf.read();
 #endif
 
     Vector<GPUSelectResult> hit_results;
