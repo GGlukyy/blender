@@ -34,6 +34,7 @@ static WGPUPrimitiveTopology to_wgpu_topology(GPUPrimType prim)
     case GPU_PRIM_LINES:
       return WGPUPrimitiveTopology_LineList;
     case GPU_PRIM_LINE_STRIP:
+    case GPU_PRIM_LINE_LOOP: /* Closed by line_loop_index_buffer(). */
       return WGPUPrimitiveTopology_LineStrip;
     case GPU_PRIM_TRI_STRIP:
       return WGPUPrimitiveTopology_TriangleStrip;
@@ -46,7 +47,7 @@ static WGPUPrimitiveTopology to_wgpu_topology(GPUPrimType prim)
 
 static bool is_strip(GPUPrimType prim)
 {
-  return prim == GPU_PRIM_LINE_STRIP || prim == GPU_PRIM_TRI_STRIP;
+  return ELEM(prim, GPU_PRIM_LINE_STRIP, GPU_PRIM_LINE_LOOP, GPU_PRIM_TRI_STRIP);
 }
 
 /* Map a Blender vertex attribute (component type/count/fetch) to a WGPU vertex
@@ -297,7 +298,7 @@ static bool to_wgpu_blend(GPUBlend blend, WGPUBlendState &r_bs)
 }
 
 /* Apply the framebuffer's viewport + scissor to the pass (UI region drawing
- * depends on both). GL rects are y-up-from-bottom; WebGPU y-down-from-top. */
+ * depends on both). */
 static void apply_viewport_scissor(WGPURenderPassEncoder pass, WebGPUFrameBuffer *fb)
 {
   const int2 size = fb->size_get();
@@ -314,22 +315,17 @@ static void apply_viewport_scissor(WGPURenderPassEncoder pass, WebGPUFrameBuffer
         pass, 0.0f, 0.0f, float(size.x), float(size.y), 0.0f, 1.0f);
     return;
   }
-  /* The window backbuffer stores content in GL's bottom-up row order and is
-   * flipped once at present (see webgpu_context present blit). Its GL y-bottom
-   * origin therefore maps directly to a WebGPU top-left offset — re-flipping it
-   * here double-counts the region's vertical offset, dropping overlays drawn
-   * straight to the window (e.g. the box-select marquee) below the cursor.
-   * Offscreen targets are never present-flipped, so they still need the flip. */
-  const bool flip_y = !fb->is_backbuffer();
+  /* Every render target has GL's bottom-up rows (the vertex stage negates y, see vertex_interface_declare; the window is
+   * flipped once at present), so the y of GL rects is the y of WebGPU. Flipping it for offscreen targets cut the curve widgets
+   * of nodes and the scopes (GPU_scissor) and the top of the viewport render region (GPU_framebuffer_viewport_set). */
   int vp[4];
   fb->viewport_get(vp);
   if (vp[2] > 0 && vp[3] > 0) {
     /* Clamp inside the attachment (WebGPU validates strictly). */
     int x = std::max(0, vp[0]);
     int w = std::min(vp[2], size.x - x);
-    int y_bottom = std::max(0, vp[1]);
-    int h = std::min(vp[3], size.y - y_bottom);
-    int y = flip_y ? (size.y - y_bottom - h) : y_bottom;
+    int y = std::max(0, vp[1]);
+    int h = std::min(vp[3], size.y - y);
     if (w > 0 && h > 0) {
       wgpuRenderPassEncoderSetViewport(pass, float(x), float(y), float(w), float(h), 0.0f, 1.0f);
     }
@@ -339,9 +335,8 @@ static void apply_viewport_scissor(WGPURenderPassEncoder pass, WebGPUFrameBuffer
     fb->scissor_get(sc);
     int x = std::max(0, sc[0]);
     int w = std::min(sc[0] + sc[2], size.x) - x;
-    int y_bottom = std::max(0, sc[1]);
-    int h = std::min(sc[1] + sc[3], size.y) - y_bottom;
-    int y = flip_y ? (size.y - y_bottom - h) : y_bottom;
+    int y = std::max(0, sc[1]);
+    int h = std::min(sc[1] + sc[3], size.y) - y;
     if (w > 0 && h > 0) {
       wgpuRenderPassEncoderSetScissorRect(pass, uint32_t(x), uint32_t(y), uint32_t(w), uint32_t(h));
     }
@@ -578,6 +573,25 @@ static WGPUBuffer fan_index_buffer(WebGPUContext *ctx, uint32_t verts)
     }
   }
   return s_buf;
+}
+
+/* WebGPU has no line loops: a strip over {0 .. verts - 1, 0} (ring of the vectorscope). Rare, one buffer per draw; the caller
+ * releases it. */
+static WGPUBuffer line_loop_index_buffer(WebGPUContext *ctx, uint32_t verts)
+{
+  std::vector<uint32_t> idx(size_t(verts) + 1);
+  for (uint32_t i = 0; i < verts; i++) {
+    idx[i] = i;
+  }
+  WGPUBufferDescriptor bd = {};
+  bd.label = {"line_loop_ibo", WGPU_STRLEN};
+  bd.size = idx.size() * sizeof(uint32_t);
+  bd.usage = WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst;
+  WGPUBuffer buf = wgpuDeviceCreateBuffer(ctx->device(), &bd);
+  if (buf) {
+    wgpu_counted_write(ctx->queue(), buf, 0, idx.data(), bd.size);
+  }
+  return buf;
 }
 
 /* Indirect point draws (PassMain) carry GPU-generated DRW commands
@@ -1219,8 +1233,9 @@ void WebGPUBatch::record_draw(int vertex_first,
       hash_vattr(key, l.attributes[a]);
     }
   }
-  if (is_strip(prim_type) && elem_() != nullptr) {
-    const WGPUIndexFormat strip_format = static_cast<WebGPUIndexBuf *>(elem_())->wgpu_index_format();
+  if (is_strip(prim_type) && (elem_() != nullptr || prim_type == GPU_PRIM_LINE_LOOP)) {
+    const WGPUIndexFormat strip_format = elem_() ? static_cast<WebGPUIndexBuf *>(elem_())->wgpu_index_format() :
+                                                   WGPUIndexFormat_Uint32;
     hash_append(key, &strip_format, sizeof(strip_format));
   }
   hash_append(key, &expand_points, sizeof(expand_points));
@@ -1344,9 +1359,9 @@ void WebGPUBatch::record_draw(int vertex_first,
     rpd.primitive.cullMode = (cull == GPU_CULL_FRONT) ? WGPUCullMode_Front :
                              (cull == GPU_CULL_BACK)  ? WGPUCullMode_Back :
                                                         WGPUCullMode_None;
-    if (is_strip(prim_type) && elem_() != nullptr) {
-      rpd.primitive.stripIndexFormat =
-          static_cast<WebGPUIndexBuf *>(elem_())->wgpu_index_format();
+    if (is_strip(prim_type) && (elem_() != nullptr || prim_type == GPU_PRIM_LINE_LOOP)) {
+      rpd.primitive.stripIndexFormat = elem_() ? static_cast<WebGPUIndexBuf *>(elem_())->wgpu_index_format() :
+                                                 WGPUIndexFormat_Uint32;
     }
     rpd.multisample.count = 1;
     rpd.multisample.mask = 0xFFFFFFFFu;
@@ -1761,6 +1776,14 @@ void WebGPUBatch::record_draw(int vertex_first,
                                            0,
                                            int32_t(vertex_first),
                                            uint32_t(instance_first));
+        }
+      }
+      else if (prim_type == GPU_PRIM_LINE_LOOP) {
+        if (WGPUBuffer loop_ib = line_loop_index_buffer(ctx, v_count)) {
+          wgpuRenderPassEncoderSetIndexBuffer(pass, loop_ib, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+          wgpuRenderPassEncoderDrawIndexed(
+              pass, v_count + 1, uint32_t(instance_count), 0, int32_t(vertex_first), uint32_t(instance_first));
+          wgpuBufferRelease(loop_ib);
         }
       }
       else {
